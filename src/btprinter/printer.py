@@ -91,6 +91,8 @@ class Printer:
         self._resume = asyncio.Event()
         self._resume.set()
         self._waiters: dict[int, list[asyncio.Future[Frame]]] = {}
+        self._closing = False
+        self._lost = False
 
     async def __aenter__(self) -> "Printer":
         await self.connect()
@@ -102,16 +104,30 @@ class Printer:
     async def connect(self) -> None:
         device = await find(self.address)
         log.info("connecting")
-        self._client = BleakClient(device, timeout=CONNECT_TIMEOUT)
+        self._closing = self._lost = False
+        self._client = BleakClient(device, timeout=CONNECT_TIMEOUT, disconnected_callback=self._on_disconnect)
         await self._client.connect()
         await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
         log.info("connected (MTU %d)", self._client.mtu_size)
 
     async def disconnect(self) -> None:
+        self._closing = True
         if self._client and self._client.is_connected:
             await self._client.disconnect()
             log.info("disconnected")
         self._client = None
+
+    def _on_disconnect(self, _client=None) -> None:
+        """The link dropped. Fail all waiting replies at once, so no one waits for a timeout."""
+        if self._closing:
+            return
+        self._lost = True
+        log.warning("connection lost (the printer drops the link when the lid opens)")
+        for waiters in self._waiters.values():
+            for future in waiters:
+                if not future.done():
+                    future.set_exception(PrinterError("connection lost"))
+            waiters.clear()
 
     def _on_notify(self, _, data: bytearray) -> None:
         self._rx.extend(data)
@@ -130,9 +146,10 @@ class Printer:
                     future.set_result(frame)
                     break
 
-    async def send(self, data: bytes, chunk_delay: float = CHUNK_DELAY) -> None:
+    async def send(self, data: bytes, chunk_delay: float | None = None) -> None:
         if not self._client or not self._client.is_connected:
-            raise PrinterError("not connected")
+            raise PrinterError("connection lost" if self._lost else "not connected")
+        chunk_delay = CHUNK_DELAY if chunk_delay is None else chunk_delay
         for i in range(0, len(data), CHUNK_SIZE):
             await self._resume.wait()
             await self._client.write_gatt_char(WRITE_CHAR, data[i : i + CHUNK_SIZE], response=False)
@@ -150,8 +167,8 @@ class Printer:
             if future in self._waiters.get(cmd, []):
                 self._waiters[cmd].remove(future)
 
-    async def status(self, timeout: float = REPLY_TIMEOUT) -> Status:
-        frame = await self._query(protocol.get_state(), protocol.CMD_STATE, timeout)
+    async def status(self, timeout: float | None = None) -> Status:
+        frame = await self._query(protocol.get_state(), protocol.CMD_STATE, timeout or REPLY_TIMEOUT)
         return Status.from_payload(frame.payload)
 
     async def firmware(self) -> str:
@@ -237,9 +254,9 @@ class Printer:
     async def send_paced(
         self,
         frames: list[bytes],
-        segment_lines: int = SEGMENT_LINES,
-        in_flight: int = SEGMENTS_IN_FLIGHT,
-        chunk_delay: float = CHUNK_DELAY,
+        segment_lines: int | None = None,
+        in_flight: int | None = None,
+        chunk_delay: float | None = None,
     ) -> None:
         """Send frames without overflowing the printer buffer.
 
@@ -249,8 +266,23 @@ class Printer:
         prints the data before it. Gray data needs smaller segments and more of them
         (see print_gray_lines).
         """
+        segment_lines = segment_lines or SEGMENT_LINES
+        in_flight = in_flight or SEGMENTS_IN_FLIGHT
         total = sum(protocol.frame_lines(f) for f in frames)
         pending: list[tuple[asyncio.Future[Frame], int]] = []
+        try:
+            await self._send_segments(frames, segment_lines, in_flight, chunk_delay, total, pending)
+        finally:
+            # After an abort, drop the replies that no one waits for any more.
+            for future, _ in pending:
+                if not future.done():
+                    future.cancel()
+                elif not future.cancelled():
+                    future.exception()  # mark a failed reply as read
+                if future in self._waiters.get(protocol.CMD_STATE, []):
+                    self._waiters[protocol.CMD_STATE].remove(future)
+
+    async def _send_segments(self, frames, segment_lines, in_flight, chunk_delay, total, pending) -> None:
         segment = bytearray()
         sent_lines = in_segment = 0
         for i, frame in enumerate(frames):
@@ -263,23 +295,34 @@ class Printer:
                 continue
             in_segment = 0
             if len(pending) >= in_flight:
-                await self._wait_segment(*pending.pop(0), total)
+                await self._wait_segment(*pending[0], total)
+                pending.pop(0)
             future = asyncio.get_running_loop().create_future()
             self._waiters.setdefault(protocol.CMD_STATE, []).append(future)
             pending.append((future, sent_lines))
             await self.send(bytes(segment) + protocol.get_state(), chunk_delay)
             segment.clear()
-        for future, printed in pending:
-            await self._wait_segment(future, printed, total)
+        while pending:
+            await self._wait_segment(*pending[0], total)
+            pending.pop(0)
 
     async def _wait_segment(self, future: "asyncio.Future[Frame]", printed: int, total: int) -> None:
         try:
-            await self._wait_reply(future, SEGMENT_TIMEOUT)
+            frame = await self._wait_reply(future, SEGMENT_TIMEOUT)
         except PrinterError:
+            if self._lost:
+                raise PrinterError(
+                    f"connection lost after about {printed} of {total} lines; job aborted. "
+                    "Check the lid and the paper"
+                ) from None
             await self.resync()
             raise PrinterError(
                 f"printer stopped after about {printed} of {total} lines (lost data); job aborted"
             ) from None
+        status = Status.from_payload(frame.payload)
+        if not status.ok:
+            problem = "paper out or lid open" if status.paper_out else f"status flags {status.flags:#04x}"
+            raise PrinterError(f"{problem} after about {printed} of {total} lines; job aborted")
         if total:
             log.info("printed %d/%d lines (%d%%)", printed, total, 100 * printed // total)
 
