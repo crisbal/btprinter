@@ -1,38 +1,35 @@
 """Turn text into printer lines."""
 
-import logging
+from importlib.resources import files
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .protocol import BYTES_PER_LINE, WIDTH
 
-log = logging.getLogger(__name__)
-
 DEFAULT_FONT_SIZE = 24
 MARGIN = 4
 
-
-# The Pillow default font (Aileron) has no accented letters, so try system fonts first.
-SYSTEM_FONTS = [
-    "/System/Library/Fonts/Helvetica.ttc",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-]
+# Bundled DejaVu fonts, so that output is the same on every machine.
+FONTS = {
+    (False, False): "DejaVuSans.ttf",
+    (True, False): "DejaVuSans-Bold.ttf",
+    (False, True): "DejaVuSansMono.ttf",
+    (True, True): "DejaVuSansMono-Bold.ttf",
+}
 
 
-def load_font(path: str | None = None, size: int = DEFAULT_FONT_SIZE) -> ImageFont.FreeTypeFont:
-    if path:
-        return ImageFont.truetype(path, size)
-    for candidate in SYSTEM_FONTS:
-        try:
-            return ImageFont.truetype(candidate, size)
-        except OSError:
-            continue
-    log.warning("no system font found, using the Pillow default font (ASCII only)")
-    return ImageFont.load_default(size=size)
+def bundled_font(bold: bool = False, mono: bool = False) -> str:
+    return str(files(__package__) / "fonts" / FONTS[(bold, mono)])
+
+
+def load_font(
+    path: str | None = None,
+    size: int = DEFAULT_FONT_SIZE,
+    bold: bool = False,
+    mono: bool = False,
+) -> ImageFont.FreeTypeFont:
+    """Load the font at `path`, or the bundled DejaVu font for the given style."""
+    return ImageFont.truetype(path or bundled_font(bold, mono), size)
 
 
 def pack_image(img: Image.Image) -> list[bytes]:
@@ -78,8 +75,10 @@ def render_text(
     font_path: str | None = None,
     size: int = DEFAULT_FONT_SIZE,
     align: str = "left",
+    bold: bool = False,
+    mono: bool = False,
 ) -> list[bytes]:
-    font = load_font(font_path, size)
+    font = load_font(font_path, size, bold, mono)
     usable = WIDTH - 2 * MARGIN
     rows = wrap(text, font, usable)
     ascent, descent = font.getmetrics()

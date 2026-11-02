@@ -19,7 +19,9 @@ Options for `text`:
 | `--energy` | 12000 | Heat energy. 16000 to 24000 prints darker. |
 | `--speed` | 32 | Print speed value. |
 | `--size` | 24 | Font size in dots. |
-| `--font` | Helvetica, Arial, or DejaVu Sans (first found) | Path to a TrueType font. |
+| `--font` | bundled DejaVu Sans | Path to a TrueType font. Overrides `--bold` and `--mono`. |
+| `--bold` | off | Use DejaVu Sans Bold (or DejaVu Sans Mono Bold with `--mono`). |
+| `--mono` | off | Use DejaVu Sans Mono. All characters have the same width, so columns line up. |
 | `--align` | `left` | `left`, `center`, or `right`. |
 | `--feed` | 80 | Lines to feed after the print. |
 
@@ -52,6 +54,10 @@ btprinter.print_text("Hello", config=btprinter.Config(energy=16000))
 
 - Only one device can connect to the printer. Close the vendor app on your phone, or the connection drops.
 - The printer sends no "job done" message. The library sends a status query after the job, and the printer answers it after it prints all data.
+
+## Fonts
+
+The package contains DejaVu Sans and DejaVu Sans Mono, in Regular and Bold (version 2.37). The license is in `src/btprinter/fonts/LICENSE-DejaVu.txt`.
 
 ## Tests
 

@@ -34,8 +34,10 @@ class Config:
     energy: int = DEFAULT_ENERGY
     speed: int = DEFAULT_SPEED
     feed_after: int = 80
-    font_path: str | None = None
+    font_path: str | None = None  # None: bundled DejaVu Sans / Sans Mono
     font_size: int = DEFAULT_FONT_SIZE
+    bold: bool = False
+    mono: bool = False
 
 
 def _matches(device: BLEDevice, adv) -> bool:
@@ -152,9 +154,24 @@ class Printer:
         await self.send(protocol.print_job(lines, cfg.energy, cfg.speed, cfg.feed_after))
         await self.wait_done()
 
-    async def print_text(self, text: str, size: int | None = None, align: str = "left") -> None:
+    async def print_text(
+        self,
+        text: str,
+        size: int | None = None,
+        align: str = "left",
+        bold: bool | None = None,
+        mono: bool | None = None,
+    ) -> None:
+        """Print text. `size`, `bold` and `mono` override the config for this call."""
         cfg = self.config
-        lines = render_text(text, cfg.font_path, size or cfg.font_size, align)
+        lines = render_text(
+            text,
+            cfg.font_path,
+            size or cfg.font_size,
+            align,
+            cfg.bold if bold is None else bold,
+            cfg.mono if mono is None else mono,
+        )
         await self.print_lines(lines)
 
     async def print_image(self, *args, **kwargs) -> None:

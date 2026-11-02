@@ -27,7 +27,9 @@ def build_parser() -> argparse.ArgumentParser:
     text.add_argument("--energy", type=int, default=DEFAULT_ENERGY)
     text.add_argument("--speed", type=int, default=DEFAULT_SPEED)
     text.add_argument("--size", type=int, default=DEFAULT_FONT_SIZE)
-    text.add_argument("--font", help="path to a TrueType font")
+    text.add_argument("--font", help="path to a TrueType font (default: bundled DejaVu)")
+    text.add_argument("--bold", action="store_true", help="use the bold font")
+    text.add_argument("--mono", action="store_true", help="use the monospace font")
     text.add_argument("--align", choices=["left", "center", "right"], default="left")
     text.add_argument("--feed", type=int, default=80, help="lines to feed after printing")
     return parser
@@ -47,6 +49,8 @@ async def run(args: argparse.Namespace) -> None:
             feed_after=args.feed,
             font_path=args.font,
             font_size=args.size,
+            bold=args.bold,
+            mono=args.mono,
         )
     async with Printer(args.address, config) as printer:
         if args.command == "status":

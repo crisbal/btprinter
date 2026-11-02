@@ -67,3 +67,18 @@ def test_render_text_shape_and_wrap():
     assert any(any(l) for l in lines)
     font = load_font(size=24)
     assert all(font.getlength(r) <= 376 for r in wrap("x" * 200, font, 376))
+
+
+def test_bundled_fonts_load_and_differ():
+    names = {load_font(bold=b, mono=m).getname() for b in (False, True) for m in (False, True)}
+    assert names == {
+        ("DejaVu Sans", "Book"),
+        ("DejaVu Sans", "Bold"),
+        ("DejaVu Sans Mono", "Book"),
+        ("DejaVu Sans Mono", "Bold"),
+    }
+
+
+def test_mono_font_has_equal_widths():
+    font = load_font(mono=True)
+    assert font.getlength("iiii") == font.getlength("MMMM")
