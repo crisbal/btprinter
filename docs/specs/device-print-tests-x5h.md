@@ -73,3 +73,29 @@ Result with `A3` flow control (segments of about 6000 bytes, each followed by `A
 - The full sample printed correctly in 24.2 s.
 
 Conclusion: the X5h buffer holds more than 12 KB but less than about 30 KB. The printer has no working pause message, so the host must limit the data in flight.
+
+## Test 5: speed 10, energy lag, and command order
+
+Test 5a: energy strip at speed 10 (levels 3000, 5000, 8000, 11600, 16000, 24000), with the Cat-Printer order (`A4 32`, `BD`, `AF`, `BE 01`, `A9`, lattice). The 3000 row was dark, the rows from 5000 to 16000 were lighter, and 24000 was good. This did not fit the labels.
+
+Test 5b: lag test with the same order. Labels 3000, 3000, 24000, 24000, 3000. Result: dark, light, light, dark, dark. Each row printed with the energy of the row before it. The first row used the energy from the previous print, so the printer also keeps the energy across connections.
+
+Test 5c: the same test with the vendor app order (`A4 33`, `AF`, `BE 00`, `BD`, lines, no `A9`, no lattice). Labels 24000, 3000, 24000, 3000. Result: dark, light, dark, light. The energy applies to the job that sets it.
+
+Conclusions:
+
+- With the Cat-Printer order, the X5h applies `AF` one job late. The cause is one of `A9`, the lattice frames, `BE 01`, or `AF` after `BD`. It was not narrowed down.
+- The library uses the vendor app order.
+- The ratings of test 3 were shifted by one row. "24000 best" was 16000, "16000 very good" was 12000, and "12000 acceptable" was 8000.
+
+Test 5d: new energy strips with the vendor app order, levels 4000, 6000, 8000, 10000, 12000, 16000, 24000, at speed 10 and at speed 32. Result: 8000 to 12000 works well at both speeds.
+
+Test 5e: the same Markdown text (585 lines) at energy 10000. Speed 10 took 16.2 s, speed 32 took 14.5 s. The speed value has a small effect on the print time.
+
+Decision: default energy 10000, default speed 32.
+
+## Test 6: run-length lines (`BF`)
+
+The Markdown sample (867 lines) printed correctly with `BF` lines (`pixel << 7 | run`, see `sources/tinyprint-app-protocol.md`). The job had 20359 bytes instead of 48711 (42%).
+
+The print took 34.1 s, against 24.2 s with `A2` lines. In this run, the flow control also limited each segment to 100 lines. The cause of the slower print is not known. Test 5e (`BF` lines, 585 lines in 14.5 s, about 40 lines per second) was not slower than the `A2` result of test 4.

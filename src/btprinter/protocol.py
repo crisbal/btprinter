@@ -16,6 +16,8 @@ DIR_FROM_PRINTER = 0x01
 CMD_RETRACT = 0xA0
 CMD_FEED = 0xA1
 CMD_LINE = 0xA2
+CMD_LINE_RLE = 0xBF
+LINE_CMDS = (CMD_LINE, CMD_LINE_RLE)
 CMD_STATE = 0xA3
 CMD_QUALITY = 0xA4
 CMD_LATTICE = 0xA6
@@ -33,7 +35,7 @@ LATTICE_END = bytes.fromhex("aa55170000000000000017")
 FLOW_PAUSE = 0x10
 FLOW_RESUME = 0x00
 
-DEFAULT_ENERGY = 12000
+DEFAULT_ENERGY = 10000  # 8000-12000 tested good at speed 10 and 32
 DEFAULT_SPEED = 32
 FEED_SPEED = 8
 
@@ -110,6 +112,11 @@ def set_energy(energy: int) -> bytes:
     return frame(CMD_ENERGY, _u16(energy))
 
 
+def set_mode(mode: int = 0x00) -> bytes:
+    """BE: print mode. The vendor app sends 00 for images and 01 for text."""
+    return frame(CMD_APPLY_ENERGY, bytes([mode]))
+
+
 def apply_energy() -> bytes:
     return frame(CMD_APPLY_ENERGY, b"\x01")
 
@@ -136,14 +143,40 @@ def line(data: bytes) -> bytes:
     return frame(CMD_LINE, data)
 
 
+def rle(data: bytes) -> bytes:
+    """Run-length code one line, as the vendor app does for command BF.
+
+    Each byte is `black << 7 | run`, with a run of 1 to 127 dots, from left to right.
+    """
+    out = bytearray()
+    current, run = data[0] & 1, 0
+    for x in range(len(data) * 8):
+        dot = (data[x // 8] >> (x % 8)) & 1
+        if dot != current or run == 127:
+            out.append(current << 7 | run)
+            current, run = dot, 0
+        run += 1
+    out.append(current << 7 | run)
+    return bytes(out)
+
+
+def line_auto(data: bytes) -> bytes:
+    """BF if the run-length coded line is not longer than the raw line, else A2."""
+    if len(data) != BYTES_PER_LINE:
+        raise ValueError(f"line must be {BYTES_PER_LINE} bytes, got {len(data)}")
+    coded = rle(data)
+    return frame(CMD_LINE_RLE, coded) if len(coded) <= BYTES_PER_LINE else frame(CMD_LINE, data)
+
+
 def print_job(
     lines: list[bytes],
     energy: int = DEFAULT_ENERGY,
     speed: int = DEFAULT_SPEED,
     feed_after: int = 80,
+    compress: bool = True,
 ) -> bytes:
     """All frames for one print job, in the order confirmed on the X5h."""
-    return b"".join(print_job_frames(lines, energy, speed, feed_after))
+    return b"".join(print_job_frames(lines, energy, speed, feed_after, compress))
 
 
 def print_job_frames(
@@ -151,17 +184,22 @@ def print_job_frames(
     energy: int = DEFAULT_ENERGY,
     speed: int = DEFAULT_SPEED,
     feed_after: int = 80,
+    compress: bool = True,
 ) -> list[bytes]:
+    """Frames in the order of the vendor app: A4 33, AF, BE 00, BD, lines.
+
+    With the older Cat-Printer order (A4, BD, AF, BE 01, A9, lattice), the X5h
+    applied the energy one job late. See docs/specs/device-print-tests-x5h.md.
+    `compress` sends lines as BF (run-length) where that is shorter, else A2.
+    """
+    encode = line_auto if compress else line
     frames = [
-        set_quality(),
-        set_speed(speed),
+        set_quality(0x33),
         set_energy(energy),
-        apply_energy(),
-        update_device(),
-        lattice_start(),
-        line(bytes(BYTES_PER_LINE)),  # the first line must be blank
-        *(line(data) for data in lines),
-        lattice_end(),
+        set_mode(0x00),
+        set_speed(speed),
+        encode(bytes(BYTES_PER_LINE)),  # the first line must be blank
+        *(encode(data) for data in lines),
     ]
     if feed_after:
         frames += [set_speed(FEED_SPEED), feed(feed_after)]

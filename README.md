@@ -21,7 +21,7 @@ Options for `text` and `md`:
 
 | Option | Default | Description |
 |---|---|---|
-| `--energy` | 12000 | Heat energy. 16000 to 24000 prints darker. |
+| `--energy` | 10000 | Heat energy. 8000 to 12000 tested good. Higher prints darker. |
 | `--speed` | 32 | Print speed value. |
 | `--size` | 24 | Font size in dots. |
 | `--preview` | off | Save the rendered output to a PNG file. Nothing prints. |

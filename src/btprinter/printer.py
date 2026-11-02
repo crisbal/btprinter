@@ -28,7 +28,8 @@ CHUNK_DELAY = 0.02
 CONNECT_TIMEOUT = 30.0
 REPLY_TIMEOUT = 5.0
 DONE_TIMEOUT = 60.0
-SEGMENT_BYTES = 6000  # about 100 image lines
+SEGMENT_BYTES = 6000  # about 100 raw (A2) lines
+SEGMENT_LINES = 100  # also limit lines, because BF lines are short
 SEGMENTS_IN_FLIGHT = 2
 DOTS_PER_MM = 8  # 203 dpi
 
@@ -46,6 +47,7 @@ class Config:
     font_size: int = DEFAULT_FONT_SIZE
     bold: bool = False
     mono: bool = False
+    rle: bool = True  # send lines run-length coded (BF) where that is shorter
 
 
 def _matches(device: BLEDevice, adv) -> bool:
@@ -165,8 +167,8 @@ class Printer:
                 raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
             log.info("printer ready")
         cfg = self.config
-        frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after)
-        count = sum(1 for f in frames if f[2] == protocol.CMD_LINE)
+        frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after, cfg.rle)
+        count = sum(1 for f in frames if f[2] in protocol.LINE_CMDS)
         log.info(
             "printing %d lines (%.0f mm), energy %d, speed %d",
             count, count / DOTS_PER_MM, cfg.energy, cfg.speed,
@@ -184,15 +186,19 @@ class Printer:
         SEGMENTS_IN_FLIGHT segments unanswered. The printer answers A3 only after it
         prints the data before it.
         """
-        total = sum(1 for f in frames if f[2] == protocol.CMD_LINE)
+        total = sum(1 for f in frames if f[2] in protocol.LINE_CMDS)
         pending: list[tuple[asyncio.Future[Frame], int]] = []
         segment = bytearray()
-        sent_lines = 0
+        sent_lines = segment_lines = 0
         for i, frame in enumerate(frames):
             segment += frame
-            sent_lines += frame[2] == protocol.CMD_LINE
-            if len(segment) < SEGMENT_BYTES and i < len(frames) - 1:
+            is_line = frame[2] in protocol.LINE_CMDS
+            sent_lines += is_line
+            segment_lines += is_line
+            full = len(segment) >= SEGMENT_BYTES or segment_lines >= SEGMENT_LINES
+            if not full and i < len(frames) - 1:
                 continue
+            segment_lines = 0
             if len(pending) >= SEGMENTS_IN_FLIGHT:
                 await self._wait_segment(*pending.pop(0), total)
             future = asyncio.get_running_loop().create_future()

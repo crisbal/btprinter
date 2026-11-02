@@ -57,8 +57,9 @@ def test_pack_bit_order_left_dot_is_low_bit():
 def test_print_job_order():
     job = protocol.print_job([bytes(48)], energy=12000, feed_after=80)
     frames = protocol.parse_frames(bytearray(job))
-    assert [f.cmd for f in frames] == [0xA4, 0xBD, 0xAF, 0xBE, 0xA9, 0xA6, 0xA2, 0xA2, 0xA6, 0xBD, 0xA1]
-    assert frames[2].payload == (12000).to_bytes(2, "little")
+    assert [f.cmd for f in frames] == [0xA4, 0xAF, 0xBE, 0xBD, 0xBF, 0xBF, 0xBD, 0xA1]
+    assert frames[0].payload == b"\x33" and frames[2].payload == b"\x00"
+    assert frames[1].payload == (12000).to_bytes(2, "little")
 
 
 def test_render_text_shape_and_wrap():
@@ -96,3 +97,32 @@ def test_status_fields_from_observed_replies():
     assert normal.ok and normal.battery_voltage == 3.9 and normal.paper_sensor == 14
     no_paper = protocol.Status.from_payload(bytes.fromhex("011b27"))
     assert no_paper.paper_out and not no_paper.ok
+
+
+def test_rle_white_line_matches_vendor_app():
+    assert protocol.line_auto(bytes(48)).hex(" ") == "51 78 bf 00 04 00 7f 7f 7f 03 a8 ff"
+
+
+def _decode_rle(coded: bytes) -> bytes:
+    dots = []
+    for b in coded:
+        dots += [b >> 7] * (b & 0x7F)
+    out = bytearray(48)
+    for x, dot in enumerate(dots):
+        out[x // 8] |= dot << (x % 8)
+    assert len(dots) == 384
+    return bytes(out)
+
+
+def test_rle_round_trip_and_fallback():
+    import random
+
+    rng = random.Random(1)
+    for density in (0.0, 0.02, 0.3, 1.0):
+        data = bytes(
+            sum((rng.random() < density) << bit for bit in range(8)) for _ in range(48)
+        )
+        assert _decode_rle(protocol.rle(data)) == data
+    noisy = bytes(rng.randrange(256) for _ in range(48))
+    assert protocol.line_auto(noisy)[2] == protocol.CMD_LINE
+    assert protocol.line_auto(bytes([0xFF] * 48))[2] == protocol.CMD_LINE_RLE

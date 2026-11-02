@@ -68,6 +68,17 @@ Two formats exist:
 
 Format 1 works on the user printer (measured). The library uses format 1. Send one blank line first (parzivail, printable).
 
+## Print sequence (library, from the vendor app)
+
+1. Connect and subscribe to notifications on `ae02`.
+2. Send `A3` and check byte 0 of the reply (paper).
+3. Send `A4 33` (quality), `AF` (energy), `BE 00` (mode), `BD` (speed).
+4. Send one blank line, then one line frame per line: `BF` (run-length) if it is 48 bytes or less, else `A2`.
+5. Send `BD 08` and `A1` (feed).
+6. Send `A3` and wait for the reply. The reply arrives when the printer finished.
+
+Use this order. With the older order below, the X5h applied the energy one job late (measured, `device-print-tests-x5h.md` test 5).
+
 ## Print sequence (Cat-Printer and kitty-printer)
 
 1. Connect and subscribe to notifications on `ae02`.
@@ -124,7 +135,7 @@ The sources disagree:
 - kitty-printer and printable use 24000.
 - The Tiny Print table gives about 5000 for X5h and X6h.
 
-Measured on the user printer (`device-print-tests-x5h.md`): 12000 is acceptable with small defects, 16000 is very good, and 24000 is the best. The library default is 12000. The energy must be a configuration value. High energy can overheat the print head.
+Measured on the user printer with the vendor app order (`device-print-tests-x5h.md`, test 5): 8000 to 12000 is good at speed 10 and at speed 32. The library default is 10000 at speed 32. The earlier ratings (12000 to 24000) were wrong, because the energy then applied one job late. The energy must be a configuration value. High energy can overheat the print head.
 
 ## Vendor app findings (Tiny Print 1.3.87)
 
@@ -178,7 +189,7 @@ Status (`A3` reply, byte 0 flags as the app reads them):
 ## Open questions for the library
 
 1. Answered: the X5h accepts uncompressed `A2` lines.
-2. Answered: energy 12000 (default) to 24000.
+2. Answered: energy 8000 to 12000. The default is 10000.
 3. What do the unknown bytes in the `A3` and `A8` replies mean (see `device-probe-x5h.md`)? Where is the battery level?
 4. What do the extra characteristics `ae03`, `ae04`, `ae05`, `ae10`, and the `ae3a` service do?
 5. Does the X5h need the `12` prefix or the lattice commands?

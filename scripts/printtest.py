@@ -3,10 +3,11 @@
 Usage:
   printtest.py feed [LINES]        feed paper only (A1)
   printtest.py pattern [ENERGY]    print a 1-bit test pattern with A2 lines
-  printtest.py energy [E1,E2,...]  print one labeled black bar per energy level
+  printtest.py energy [E1,E2,...] [SPEED]  print one labeled black bar per energy level
 """
 
 import asyncio
+import os
 import sys
 import time
 
@@ -15,7 +16,7 @@ from bleak import BleakClient, BleakScanner
 NAME_PREFIX = "X5h-"
 WIDTH = 384
 CHUNK = 180
-DEFAULT_ENERGY = 12000  # user choice. 16000-24000 is darker. Below 12000 shows defects.
+DEFAULT_ENERGY = 10000  # 8000-12000 tested good (with ORDER=app). See device-print-tests-x5h.md.
 CHUNK_DELAY = 0.02
 PAUSE = bytes.fromhex("5178ae0101001070ff")
 RESUME = bytes.fromhex("5178ae0101000000ff")
@@ -78,14 +79,14 @@ def test_pattern() -> list[bytes]:
     return lines
 
 
-def energy_rows(energy: int) -> list[bytes]:
+def energy_rows(energy: int, label: str | None = None) -> list[bytes]:
     """Label on the left, black bar in the middle, 1-dot checkerboard on the right."""
     from PIL import Image, ImageDraw, ImageFont
 
     height = 32
     img = Image.new("1", (WIDTH, height), 1)
     draw = ImageDraw.Draw(img)
-    draw.text((4, 4), str(energy), fill=0, font=ImageFont.load_default(size=22))
+    draw.text((4, 6), label or str(energy), fill=0, font=ImageFont.load_default(size=18))
     draw.rectangle((128, 0, 255, height - 1), fill=0)
     for y in range(height):
         for x in range(264, WIDTH):
@@ -94,11 +95,19 @@ def energy_rows(energy: int) -> list[bytes]:
     return [pack_line([img.getpixel((x, y)) == 0 for x in range(WIDTH)]) for y in range(height)]
 
 
-def job_frames(energy: int, rows: list[bytes]) -> list[bytes]:
+def job_frames(energy: int, rows: list[bytes], speed: int = 32) -> list[bytes]:
+    if os.environ.get("ORDER") == "app":
+        # Order of the vendor app (Tiny Print 1.3.87): no A9, no lattice frames.
+        return [
+            frame(0xA4, b"\x33"),
+            frame(0xAF, u16(energy)),
+            frame(0xBE, b"\x00"),
+            frame(0xBD, bytes([speed])),
+        ] + [frame(0xA2, row) for row in rows]
     return (
         [
             frame(0xA4, b"\x32"),
-            frame(0xBD, bytes([32])),
+            frame(0xBD, bytes([speed])),
             frame(0xAF, u16(energy)),
             frame(0xBE, b"\x01"),
             frame(0xA9, b"\x00"),
@@ -170,10 +179,12 @@ async def run(mode: str, arg: str | None) -> None:
             await p.send(job)
         elif mode == "energy":
             levels = [int(v) for v in (arg or "3000,5000,8000,12000,16000,24000,32000").split(",")]
+            speed = int(sys.argv[3]) if len(sys.argv) > 3 else 32
             blank = [bytes(WIDTH // 8)] * 8
             for energy in levels:
-                job = b"".join(job_frames(energy, [bytes(WIDTH // 8)] + energy_rows(energy) + blank))
-                log(f"energy {energy}: sending {len(job)} bytes")
+                rows = [bytes(WIDTH // 8)] + energy_rows(energy, f"{energy}/{speed}") + blank
+                job = b"".join(job_frames(energy, rows, speed))
+                log(f"energy {energy}, speed {speed}: sending {len(job)} bytes")
                 await p.send(job)
             await p.send(frame(0xBD, bytes([8])) + frame(0xA1, u16(80)))
         else:
