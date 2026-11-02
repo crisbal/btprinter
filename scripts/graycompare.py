@@ -23,6 +23,7 @@ import graytest  # noqa: E402
 from graytest import gray_job, pack_gray  # noqa: E402
 
 from btprinter import Printer  # noqa: E402
+from btprinter import gray as btgray  # noqa: E402
 from btprinter import printer as printer_module  # noqa: E402
 from btprinter.dither import DEFAULT_GAMMA, DEFAULT_SHARPEN, METHODS, prepare, to_image  # noqa: E402
 from btprinter.protocol import WIDTH  # noqa: E402
@@ -92,9 +93,9 @@ async def main(args: argparse.Namespace) -> None:
         return
     original_send = Printer.send
 
-    async def timed_send(self, data: bytes) -> None:
+    async def timed_send(self, data: bytes, *rest) -> None:
         start = asyncio.get_running_loop().time()
-        await original_send(self, data)
+        await original_send(self, data, *rest)
         if len(data) > 1000:
             took = asyncio.get_running_loop().time() - start
             logging.info("sent %d bytes in %.3f s (%.1f KB/s)", len(data), took, len(data) / took / 1000)
@@ -114,13 +115,13 @@ async def main(args: argparse.Namespace) -> None:
             await p.feed(40)
             return
         p.config.feed_after = 0
+        p.config.gray_energy = args.gray_energy
         await p.print_text("1-bit Stucki (current)", size=20)
         await p.print_lines(pack_image(to_image(METHODS["stucki"](v))))
-        await p.print_text(f"Gray direct, 13 levels, energy {args.gray_energy}", size=20)
-        await p.send_paced(gray_job(pack_gray(as_gray_image(direct), low_first=True), args.gray_energy))
+        await p.print_text(f"Gray flat, 13 levels, energy {args.gray_energy}", size=20)
+        await p.print_gray_lines(btgray.pack(direct))
         await p.print_text(f"Gray + dither, energy {args.gray_energy}", size=20)
-        await p.send_paced(gray_job(pack_gray(as_gray_image(dithered), low_first=True), args.gray_energy))
-        p.config.feed_after = 80
+        await p.print_gray_lines(btgray.pack(dithered))
         await p.feed(80)
 
 

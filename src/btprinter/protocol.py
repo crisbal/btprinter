@@ -18,6 +18,7 @@ CMD_FEED = 0xA1
 CMD_LINE = 0xA2
 CMD_LINE_RLE = 0xBF
 LINE_CMDS = (CMD_LINE, CMD_LINE_RLE)
+CMD_GRAY_BLOCK = 0xCF
 CMD_STATE = 0xA3
 CMD_QUALITY = 0xA4
 CMD_LATTICE = 0xA6
@@ -335,3 +336,52 @@ class Status:
 def parse_firmware(payload: bytes) -> str:
     """A8 reply: 3 unknown bytes, then a NUL-terminated version string."""
     return payload[3:].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+
+
+# 4-bit gray mode (measured on the X5h, docs/specs/device-print-tests-x5h.md tests 7 and 8).
+GRAY_BYTES_PER_LINE = WIDTH // 2
+DEFAULT_GRAY_ENERGY = 4715  # vendor app value for X5h gray images
+GRAY_SPEED = 40
+GRAY_BLOCK_LINES = 10
+
+
+def pack_gray_line(levels) -> bytes:
+    """Pack 384 levels (0 white .. 15 black). The left dot is in the low nibble."""
+    if len(levels) != WIDTH:
+        raise ValueError(f"line must have {WIDTH} dots, got {len(levels)}")
+    return bytes(int(levels[x]) | int(levels[x + 1]) << 4 for x in range(0, WIDTH, 2))
+
+
+def gray_block(raw: bytes) -> bytes:
+    """CF frame: raw length, LZO1X length (both uint16 LE), LZO1X data."""
+    from lzallright import LZOCompressor
+
+    packed = LZOCompressor().compress(raw)
+    payload = len(raw).to_bytes(2, "little") + len(packed).to_bytes(2, "little") + packed
+    return frame(CMD_GRAY_BLOCK, payload)
+
+
+def gray_job_frames(
+    lines: list[bytes],
+    energy: int = DEFAULT_GRAY_ENERGY,
+    speed: int = GRAY_SPEED,
+    feed_after: int = 80,
+    block_lines: int = GRAY_BLOCK_LINES,
+) -> list[bytes]:
+    """Gray job in the order of the vendor app: A4 33, AF, BE 00 01, BD, CF blocks."""
+    lines = [bytes(GRAY_BYTES_PER_LINE)] * 16 + lines  # the app puts 16 blank lines first
+    frames = [set_quality(0x33), set_energy(energy), frame(CMD_APPLY_ENERGY, b"\x00\x01"), set_speed(speed)]
+    for i in range(0, len(lines), block_lines):
+        frames += [gray_block(b"".join(lines[i : i + block_lines])), set_speed(speed)]
+    if feed_after:
+        frames += [set_speed(FEED_SPEED), feed(feed_after)]
+    return frames
+
+
+def frame_lines(data: bytes) -> int:
+    """Number of print lines in one frame: 1 for A2 and BF, the block size for CF."""
+    if data[2] in LINE_CMDS:
+        return 1
+    if data[2] == CMD_GRAY_BLOCK:
+        return int.from_bytes(data[6:8], "little") // GRAY_BYTES_PER_LINE
+    return 0

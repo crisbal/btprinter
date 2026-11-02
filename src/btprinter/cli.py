@@ -8,15 +8,18 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import gray
 from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, METHODS, comparison_sheet, dither_image
 from .markdown import markdown_blocks
 from .printer import Config, Printer, PrinterError, scan
-from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED
+from .protocol import DEFAULT_ENERGY, DEFAULT_GRAY_ENERGY, DEFAULT_SPEED
 from .render import DEFAULT_FONT_SIZE, Block, render_image, text_blocks, threshold
 
 
 def add_job_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--energy", type=int, default=DEFAULT_ENERGY)
+    parser.add_argument(
+        "--energy", type=int, help=f"heat energy (default {DEFAULT_ENERGY}, gray {DEFAULT_GRAY_ENERGY})"
+    )
     parser.add_argument("--speed", type=int, default=DEFAULT_SPEED)
     parser.add_argument("--feed", type=int, default=80, help="lines to feed after printing")
     parser.add_argument("--preview", metavar="PNG", help="save the rendered output to a PNG, do not print")
@@ -70,6 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_METHOD,
         help="dither method. 'all' (only with --preview) shows all methods in one grid",
     )
+    image.add_argument(
+        "--mode",
+        choices=["1bit", *gray.MODES],
+        default="1bit",
+        help="1bit: black and white dots (--dither). gray: 13 gray levels with a light "
+        "dither. gray-flat: 13 gray levels, no dither",
+    )
     return parser
 
 
@@ -87,7 +97,10 @@ def blocks_for(args: argparse.Namespace, text: str) -> list[Block]:
 
 def save_preview(img: Image.Image, args: argparse.Namespace) -> None:
     """Save the image as it prints, but upright. With `--dither all`, a grid of all methods."""
-    if args.dither == "all":
+    if args.mode != "1bit":
+        levels = gray.gray_levels(img, args.rotate, args.gamma, args.sharpen, args.mode)
+        out = gray.preview(levels, upright=gray.turned(img, args.rotate))
+    elif args.dither == "all":
         out = comparison_sheet(img, args.rotate, args.gamma, args.sharpen)
     else:
         out = dither_image(img, args.rotate, args.gamma, args.sharpen, args.dither, upright=True)
@@ -119,7 +132,9 @@ async def run(args: argparse.Namespace) -> None:
 
     config = Config()
     if args.command in ("text", "md", "image"):
-        config = Config(energy=args.energy, speed=args.speed, feed_after=args.feed)
+        config = Config(energy=args.energy or DEFAULT_ENERGY, speed=args.speed, feed_after=args.feed)
+    if args.command == "image" and args.mode != "1bit" and args.energy:
+        config.gray_energy = args.energy
     if args.command in ("text", "md"):
         config.font_size = args.size
     if args.command == "text":
@@ -145,7 +160,7 @@ async def run(args: argparse.Namespace) -> None:
         elif args.command == "md":
             await printer.print_markdown(text, align=args.align)
         elif args.command == "image":
-            await printer.print_image(img, args.rotate, args.gamma, args.sharpen, args.dither)
+            await printer.print_image(img, args.rotate, args.gamma, args.sharpen, args.dither, args.mode)
 
 
 def main() -> None:

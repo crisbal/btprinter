@@ -15,6 +15,7 @@ uv run btprinter md --file notes.md --preview notes.png
 uv run btprinter image photo.jpg --energy 16000
 uv run btprinter image photo.jpg --gamma 1.6 --preview photo.png
 uv run btprinter image photo.jpg --dither all --preview grid.png
+uv run btprinter image photo.jpg --mode gray
 ```
 
 Options for `text` and `md`:
@@ -38,6 +39,7 @@ Options for `image` (also `--energy`, `--speed`, `--feed` and `--preview`):
 | `--gamma` | 1.3 | Midtone brightness. Above 1 prints lighter. Thermal dots spread on the paper, so prints come out darker than the preview. |
 | `--sharpen` | 100 | Unsharp mask strength in percent. 0 turns it off. |
 | `--no-rotate` | off | Do not turn landscape images. |
+| `--mode` | `1bit` | `1bit`: black and white dots (see `--dither`). `gray`: 13 gray levels with a light dither. `gray-flat`: 13 gray levels, no dither. Gray uses energy 4715 unless `--energy` is set. |
 | `--dither` | `stucki` | Dither method: `threshold`, `floyd-steinberg`, `floyd-steinberg-noise`, `pillow-floyd-steinberg`, `atkinson`, `jarvis`, `stucki`, `burkes`, `sierra`, `sierra-lite`, `bayer`, `blue-noise`, `halftone`, or `halftone6`. With `--preview`, `all` saves one image with the original and all methods in a grid. |
 
 `--preview` shows the dots as they print, but turned back upright. `--gamma` and `--sharpen` apply to all methods.
@@ -94,6 +96,8 @@ btprinter.print_image("photo.jpg", gamma=1.5)
 2. If the image is wider than it is tall, it turns 90 degrees clockwise. The long side then runs along the paper, and the print uses the full width.
 3. The image becomes grayscale, scales to 384 dots wide, and gets autocontrast, sharpening, and the gamma curve. Transparent areas become white.
 4. Stucki error diffusion with serpentine scanning turns the gray levels into black and white dots. `--dither` selects a different method.
+
+With `--mode gray`, step 4 is different. The printer prints real shades: each dot gets one of 13 levels (white, and the levels 4 to 15 of the printer's 16). A light Floyd-Steinberg dither spreads the rounding error between the levels. The data goes as LZO-compressed `CF` blocks of 10 lines (see `docs/specs/device-print-tests-x5h.md`, tests 7 and 8).
 
 To compare all methods on public-domain test images in one HTML page, run:
 

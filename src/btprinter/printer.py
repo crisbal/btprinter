@@ -10,8 +10,8 @@ from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from PIL import Image
 
-from . import protocol
-from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED, Frame, Status
+from . import gray, protocol
+from .protocol import DEFAULT_ENERGY, DEFAULT_GRAY_ENERGY, DEFAULT_SPEED, GRAY_SPEED, Frame, Status
 from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, dither_image
 from .markdown import markdown_blocks
 from .render import DEFAULT_FONT_SIZE, pack_image, render_blocks, render_text
@@ -31,7 +31,13 @@ DONE_TIMEOUT = 60.0
 SEGMENT_BYTES = 6000  # about 100 raw (A2) lines
 SEGMENT_LINES = 100  # also limit lines, because BF lines are short
 SEGMENTS_IN_FLIGHT = 2
+SEGMENT_TIMEOUT = 15.0  # one segment prints in a few seconds
+RESYNC_BYTES = 4000
 DOTS_PER_MM = 8  # 203 dpi
+# Gray data is 4x larger. Small blocks, more of them, and faster writes keep the
+# printer fed without overflowing its buffer (device-print-tests-x5h.md, test 8).
+GRAY_SEGMENTS_IN_FLIGHT = 6
+GRAY_CHUNK_DELAY = 0.02  # LZO halves the data, so the normal delay is fast enough
 
 
 class PrinterError(Exception):
@@ -48,6 +54,8 @@ class Config:
     bold: bool = False
     mono: bool = False
     rle: bool = True  # send lines run-length coded (BF) where that is shorter
+    gray_energy: int = DEFAULT_GRAY_ENERGY
+    gray_speed: int = GRAY_SPEED
 
 
 def _matches(device: BLEDevice, adv) -> bool:
@@ -122,13 +130,13 @@ class Printer:
                     future.set_result(frame)
                     break
 
-    async def send(self, data: bytes) -> None:
+    async def send(self, data: bytes, chunk_delay: float = CHUNK_DELAY) -> None:
         if not self._client or not self._client.is_connected:
             raise PrinterError("not connected")
         for i in range(0, len(data), CHUNK_SIZE):
             await self._resume.wait()
             await self._client.write_gatt_char(WRITE_CHAR, data[i : i + CHUNK_SIZE], response=False)
-            await asyncio.sleep(CHUNK_DELAY)
+            await asyncio.sleep(chunk_delay)
 
     async def _query(self, request: bytes, cmd: int, timeout: float) -> Frame:
         future = asyncio.get_running_loop().create_future()
@@ -150,6 +158,22 @@ class Printer:
         frame = await self._query(protocol.get_info(), protocol.CMD_INFO, REPLY_TIMEOUT)
         return protocol.parse_firmware(frame.payload)
 
+    async def resync(self) -> Status:
+        """Recover a printer that waits for the rest of a broken frame.
+
+        If one BLE packet is lost, the printer reads all later data as part of the
+        broken frame and stops answering. Zero bytes fill up that frame, and the
+        printer then answers A3 again (measured: 4000 bytes after a lost CF block).
+        """
+        for _ in range(3):
+            log.warning("printer does not answer, sending %d zero bytes to resync", RESYNC_BYTES)
+            await self.send(bytes(RESYNC_BYTES))
+            try:
+                return await self.status()
+            except PrinterError:
+                continue
+        raise PrinterError("printer does not answer, even after a resync. Restart the printer")
+
     async def wait_done(self, timeout: float = DONE_TIMEOUT) -> Status:
         """The printer answers A3 only after it prints all data before it."""
         return await self.status(timeout)
@@ -161,8 +185,35 @@ class Printer:
 
     async def print_lines(self, lines: list[bytes], check: bool = True) -> None:
         """Print packed 48-byte lines (see render.pack_image)."""
+        cfg = self.config
+        frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after, cfg.rle)
+        await self._print_job(frames, "1-bit", cfg.energy, cfg.speed, check)
+
+    async def print_gray_lines(self, lines: list[bytes], check: bool = True) -> None:
+        """Print packed 192-byte gray lines (see gray.pack)."""
+        cfg = self.config
+        frames = protocol.gray_job_frames(lines, cfg.gray_energy, cfg.gray_speed, cfg.feed_after)
+        await self._print_job(
+            frames, "gray", cfg.gray_energy, cfg.gray_speed, check,
+            segment_lines=protocol.GRAY_BLOCK_LINES,
+            in_flight=GRAY_SEGMENTS_IN_FLIGHT,
+            chunk_delay=GRAY_CHUNK_DELAY,
+        )
+
+    async def _print_job(
+        self,
+        frames: list[bytes],
+        kind: str,
+        energy: int,
+        speed: int,
+        check: bool,
+        **pacing,
+    ) -> None:
         if check:
-            status = await self.status()
+            try:
+                status = await self.status()
+            except PrinterError:
+                status = await self.resync()
             if not status.ok:
                 raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
             log.info("printer ready")
@@ -173,57 +224,68 @@ class Printer:
                     status.battery_voltage,
                     status.battery_percent,
                 )
-        cfg = self.config
-        frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after, cfg.rle)
-        count = sum(1 for f in frames if f[2] in protocol.LINE_CMDS)
+        count = sum(protocol.frame_lines(f) for f in frames)
         log.info(
-            "printing %d lines (%.0f mm), energy %d, speed %d",
-            count, count / DOTS_PER_MM, cfg.energy, cfg.speed,
+            "printing %d %s lines (%.0f mm), energy %d, speed %d",
+            count, kind, count / DOTS_PER_MM, energy, speed,
         )
         start = time.monotonic()
-        await self.send_paced(frames)
+        await self.send_paced(frames, **pacing)
         await self.wait_done()
         log.info("done in %.1f s", time.monotonic() - start)
 
-    async def send_paced(self, frames: list[bytes]) -> None:
+    async def send_paced(
+        self,
+        frames: list[bytes],
+        segment_lines: int = SEGMENT_LINES,
+        in_flight: int = SEGMENTS_IN_FLIGHT,
+        chunk_delay: float = CHUNK_DELAY,
+    ) -> None:
         """Send frames without overflowing the printer buffer.
 
         The X5h sends no pause message when its buffer is full. It drops data instead.
         So send segments that each end with an A3 query, and keep at most
-        SEGMENTS_IN_FLIGHT segments unanswered. The printer answers A3 only after it
-        prints the data before it.
+        `in_flight` segments unanswered. The printer answers A3 only after it
+        prints the data before it. Gray data needs smaller segments and more of them
+        (see print_gray_lines).
         """
-        total = sum(1 for f in frames if f[2] in protocol.LINE_CMDS)
+        total = sum(protocol.frame_lines(f) for f in frames)
         pending: list[tuple[asyncio.Future[Frame], int]] = []
         segment = bytearray()
-        sent_lines = segment_lines = 0
+        sent_lines = in_segment = 0
         for i, frame in enumerate(frames):
             segment += frame
-            is_line = frame[2] in protocol.LINE_CMDS
-            sent_lines += is_line
-            segment_lines += is_line
-            full = len(segment) >= SEGMENT_BYTES or segment_lines >= SEGMENT_LINES
+            lines = protocol.frame_lines(frame)
+            sent_lines += lines
+            in_segment += lines
+            full = len(segment) >= SEGMENT_BYTES or in_segment >= segment_lines
             if not full and i < len(frames) - 1:
                 continue
-            segment_lines = 0
-            if len(pending) >= SEGMENTS_IN_FLIGHT:
+            in_segment = 0
+            if len(pending) >= in_flight:
                 await self._wait_segment(*pending.pop(0), total)
             future = asyncio.get_running_loop().create_future()
             self._waiters.setdefault(protocol.CMD_STATE, []).append(future)
             pending.append((future, sent_lines))
-            await self.send(bytes(segment) + protocol.get_state())
+            await self.send(bytes(segment) + protocol.get_state(), chunk_delay)
             segment.clear()
         for future, printed in pending:
             await self._wait_segment(future, printed, total)
 
     async def _wait_segment(self, future: "asyncio.Future[Frame]", printed: int, total: int) -> None:
-        await self._wait_reply(future)
+        try:
+            await self._wait_reply(future, SEGMENT_TIMEOUT)
+        except PrinterError:
+            await self.resync()
+            raise PrinterError(
+                f"printer stopped after about {printed} of {total} lines (lost data); job aborted"
+            ) from None
         if total:
             log.info("printed %d/%d lines (%d%%)", printed, total, 100 * printed // total)
 
-    async def _wait_reply(self, future: "asyncio.Future[Frame]") -> Frame:
+    async def _wait_reply(self, future: "asyncio.Future[Frame]", timeout: float = DONE_TIMEOUT) -> Frame:
         try:
-            return await asyncio.wait_for(future, DONE_TIMEOUT)
+            return await asyncio.wait_for(future, timeout)
         except TimeoutError:
             raise PrinterError("printer stopped answering during the print") from None
 
@@ -260,8 +322,18 @@ class Printer:
         gamma: float = DEFAULT_GAMMA,
         sharpen: float = DEFAULT_SHARPEN,
         method: str = DEFAULT_METHOD,
+        mode: str = "1bit",
     ) -> None:
-        """Print a photo or picture. `method` is a name from `dither.METHODS`."""
+        """Print a photo or picture.
+
+        mode: "1bit" dithers to black and white with `method` (a name from
+            `dither.METHODS`). "gray" prints 13 gray levels with a light dither,
+            "gray-flat" the same levels without dither. Gray uses `config.gray_energy`.
+        """
         img = image if isinstance(image, Image.Image) else Image.open(image)
-        log.info("dithering image %dx%d with %s", img.width, img.height, method)
-        await self.print_lines(pack_image(dither_image(img, rotate, gamma, sharpen, method)))
+        if mode == "1bit":
+            log.info("dithering image %dx%d with %s", img.width, img.height, method)
+            await self.print_lines(pack_image(dither_image(img, rotate, gamma, sharpen, method)))
+            return
+        log.info("converting image %dx%d to %s", img.width, img.height, mode)
+        await self.print_gray_lines(gray.pack(gray.gray_levels(img, rotate, gamma, sharpen, mode)))
