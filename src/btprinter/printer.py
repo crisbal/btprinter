@@ -9,7 +9,8 @@ from bleak.backends.device import BLEDevice
 
 from . import protocol
 from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED, Frame, Status
-from .render import DEFAULT_FONT_SIZE, render_text
+from .markdown import markdown_blocks
+from .render import DEFAULT_FONT_SIZE, render_blocks, render_text
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +174,10 @@ class Printer:
             cfg.mono if mono is None else mono,
         )
         await self.print_lines(lines)
+
+    async def print_markdown(self, text: str, size: int | None = None, align: str = "left") -> None:
+        """Print Markdown with the bundled fonts. `align` is the start value."""
+        await self.print_lines(render_blocks(markdown_blocks(text, size or self.config.font_size, align)))
 
     async def print_image(self, *args, **kwargs) -> None:
         raise NotImplementedError("image printing is not implemented yet")

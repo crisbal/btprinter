@@ -1,5 +1,5 @@
 from btprinter import protocol
-from btprinter.render import pack_image, render_text, wrap, load_font
+from btprinter.render import Block, Span, Style, layout, load_font, pack_image, render_text
 from PIL import Image
 
 
@@ -65,15 +65,22 @@ def test_render_text_shape_and_wrap():
     lines = render_text("hello world " * 20)
     assert lines and all(len(l) == 48 for l in lines)
     assert any(any(l) for l in lines)
-    font = load_font(size=24)
-    assert all(font.getlength(r) <= 376 for r in wrap("x" * 200, font, 376))
+    lines = layout(Block([Span("x" * 200, Style())]), 376)
+    assert len(lines) > 1 and all(line.width <= 376 for line in lines)
 
 
 def test_bundled_fonts_load_and_differ():
-    names = {load_font(bold=b, mono=m).getname() for b in (False, True) for m in (False, True)}
+    names = {
+        load_font(bold=b, mono=m, italic=i).getname()
+        for b in (False, True)
+        for m in (False, True)
+        for i in (False, True)
+    }
     assert names == {
         ("DejaVu Sans", "Book"),
         ("DejaVu Sans", "Bold"),
+        ("DejaVu Sans", "Oblique"),
+        ("DejaVu Sans", "Bold Oblique"),
         ("DejaVu Sans Mono", "Book"),
         ("DejaVu Sans Mono", "Bold"),
     }
