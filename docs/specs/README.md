@@ -103,6 +103,16 @@ kitty-printer reads byte 6 of notifications on `ae02`:
 
 No source documents battery level or the reply format of `A3` and `A8`.
 
+Measured on the X5h (`device-probe-x5h.md`), the `A3` reply payload has 3 bytes:
+
+| Byte | Meaning |
+|---|---|
+| 0 | Flags. `0x01` = no paper detected, also set when the lid is open. Other bits never appeared. |
+| 1 | Raw paper sensor value (likely). About 12-14 with paper, 26-27 without. |
+| 2 | Battery voltage in 0.1 V units (very likely). For example `28` = 4.0 V. It rises at once when the charger is plugged in. |
+
+The printer drops the link for about 10 s when the lid opens or closes.
+
 ## Energy
 
 The sources disagree:

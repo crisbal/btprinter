@@ -37,7 +37,8 @@ DEFAULT_ENERGY = 12000
 DEFAULT_SPEED = 32
 FEED_SPEED = 8
 
-# Status flags in byte 0 of the A3 reply (from kitty-printer, not all confirmed).
+# Status flags in byte 0 of the A3 reply (from kitty-printer). Only 0x01 is confirmed
+# on the X5h: no paper, or lid open. See docs/specs/device-probe-x5h.md.
 STATUS_PAPER_OUT = 0x01
 STATUS_COVER_OPEN = 0x02
 STATUS_OVERHEAT = 0x04
@@ -218,6 +219,16 @@ class Status:
     @property
     def low_power(self) -> bool:
         return bool(self.flags & STATUS_LOW_POWER)
+
+    @property
+    def paper_sensor(self) -> int | None:
+        """Raw paper sensor value (byte 1). About 12-14 with paper, 26-27 without."""
+        return self.raw[1] if len(self.raw) > 1 else None
+
+    @property
+    def battery_voltage(self) -> float | None:
+        """Battery voltage in volts (byte 2 is in 0.1 V units). Rises while charging."""
+        return self.raw[2] / 10 if len(self.raw) > 2 else None
 
     @property
     def ok(self) -> bool:

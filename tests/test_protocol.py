@@ -89,3 +89,10 @@ def test_bundled_fonts_load_and_differ():
 def test_mono_font_has_equal_widths():
     font = load_font(mono=True)
     assert font.getlength("iiii") == font.getlength("MMMM")
+
+
+def test_status_fields_from_observed_replies():
+    normal = protocol.Status.from_payload(bytes.fromhex("000e27"))
+    assert normal.ok and normal.battery_voltage == 3.9 and normal.paper_sensor == 14
+    no_paper = protocol.Status.from_payload(bytes.fromhex("011b27"))
+    assert no_paper.paper_out and not no_paper.ok

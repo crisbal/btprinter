@@ -58,3 +58,35 @@ Conclusions:
 - Replies arrive within 0.4 s. The late replies, lost replies, and drops in runs 1 to 6 came from interference. The most likely cause is the vendor app on the phone, which connects to the printer by itself.
 - A library must still handle a lost link and a slow connect. Use a connect timeout of 30 s.
 - The `A3` reply after the second reboot was `00 0e 28` again. Byte 1 changed between `0e` and `0c` across runs.
+
+## Decoding the `A3` reply (guided test)
+
+Test date: 2026-11-02, 17:14 to 17:19. Tool: `scripts/observe.py`, which sends `A3` and `A8` once per second and connects again after a drop. The user changed one thing at a time, and the time of each step was noted.
+
+| Step | Printer state | `A3` payload |
+|---|---|---|
+| 0 | Normal: paper in, lid closed, no USB | `00 0e 27` |
+| 1 | Lid open, paper in | `01 1a 27` |
+| 2 | Lid closed, paper in | `00 0e 27` |
+| 3 | Lid closed, no paper | `01 1b 27` |
+| 4 | Lid closed, paper in | `00 0e 27` |
+| 5 | USB cable plugged in | `00 0e 28`, then `00 0e 29` within 1 s |
+| 6 | USB cable unplugged | `00 0e 28` within 13 s |
+
+Other values seen in this session: `00 0e 28` and `00 0c 28` before the long prints, `00 0e 27` after them.
+
+At each lid change (steps 1 to 4), the printer stopped answering for about 10 s, and the link dropped. The script then connected again.
+
+Meaning of the bytes:
+
+- Byte 0: status flags. `0x01` means "no paper detected". An open lid also sets `0x01`, because the sensor then sees no paper. The cover-open bit (`0x02`) from the kitty-printer table never appeared. Overheat (`0x04`) and low power (`0x08`) were not tested.
+- Byte 1: raw value of the paper sensor (likely). With paper, it is `0e` or `0c` (14 or 12). Without paper, it is `1a` or `1b` (26 or 27). It did not change during a 24 s print or with the charger, so it is not a temperature or a charging flag.
+- Byte 2: battery voltage in units of 0.1 V (very likely). It fell from `28` (4.0 V) to `27` (3.9 V) after about an hour of use. It rose to `29` (4.1 V) within 1 s of plugging in the charger, and fell back to `28` after the unplug. A charger raises the voltage at once, but a percentage does not jump this fast. A single lithium cell is in this range (about 3.0 V empty, 4.2 V full).
+
+`A8` did not change in any step. The bytes `78 00 03` before the firmware version are still unknown. They are probably a fixed model or hardware code.
+
+Library behavior:
+
+- Treat byte 0 bit `0x01` as "paper out or lid open". Do not print when it is set.
+- Report byte 2 / 10 as the battery voltage.
+- Expect a lost link when the user opens the lid.
