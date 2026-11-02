@@ -15,6 +15,9 @@ This file combines the per-source specifications in this folder into one working
 | `sources/printable.md` | cicloid/printable (Rust) | Medium. Timing data for X6h. Also documents an unrelated LX-D02 protocol. |
 | `sources/tinyprint-x6h.md` | nazarovmi/tinyprint-x6h (Python) | Medium. Only source with LZO compressed lines (`CF`). |
 | `sources/tinyprints.md` | StefanAvra/tinyprints and tinyprints-printer | None. Web app and a wired ESC/POS printer. |
+| `sources/tinyprint-app-protocol.md` | Vendor app Tiny Print 1.3.87, decompiled | High. All commands, job order, `BF` run-length lines, transport. |
+| `sources/tinyprint-app-models.md` | Vendor app Tiny Print 1.3.87, decompiled | High. The `X5h` model row and the darkness-to-energy formula. |
+| `sources/tinyprint-app-status.md` | Vendor app Tiny Print 1.3.87, decompiled | High. Meaning of the `A3`, `A8`, and `BB` replies. |
 
 ## Device identity (measured)
 
@@ -122,6 +125,55 @@ The sources disagree:
 - The Tiny Print table gives about 5000 for X5h and X6h.
 
 Measured on the user printer (`device-print-tests-x5h.md`): 12000 is acceptable with small defects, 16000 is very good, and 24000 is the best. The library default is 12000. The energy must be a configuration value. High energy can overheat the print head.
+
+## Vendor app findings (Tiny Print 1.3.87)
+
+The decompiled vendor app confirms the frame, the CRC-8, and most commands. Details are in `sources/tinyprint-app-*.md`. The facts below are new or differ from the other sources.
+
+Transport:
+
+- The app's `X5h` row has `useSPP=true`. The app talks to the X5h over classic Bluetooth (RFCOMM serial link), not BLE. The same frames go over both links.
+- This likely explains the two names. Classic Bluetooth shows the printer as `X5h-14DB`, and BLE shows it as `X5h-0000` (guess).
+- The app handles `AE` pause and resume, but the X5h never sent them over BLE (measured). The printer possibly sends them only over the classic link (guess).
+- The app never waits for an `A3` reply. It treats a job as done when the last byte is written.
+
+Model row for `X5h` (identical to `X6h`):
+
+| Field | Value |
+|---|---|
+| Image / text speed (`BD`) | 10 |
+| Gray image speed (`BD`) | 40 |
+| Image / text / gray energy (`AF`) | 5000 / 8000 / 4715 |
+| Chunk size, interval | 180 bytes, 4 ms |
+| Width, dpi | 384 dots, 200 |
+| Quality (`A4`) | always `33` |
+
+Darkness: the app has a slider from 1 to 7, default 4. The energy is `base × (1 + (level − 4) × 0.15)`, so the highest value is 11600 for text. Our measured best values (16000 to 24000 at speed 32) are higher. The speed values differ too (10 against 32), so the two sets of numbers are not directly comparable.
+
+Commands and lines:
+
+- `BE` selects the mode: `00` image, `01` text, `00 01` gray.
+- `BF` is a run-length coded 1-bit line. Each byte is `pixel << 7 | run`, with a run of 1 to 127 dots, from left to right. The app uses `BF` when the result is 48 bytes or less, and `A2` otherwise.
+- `CF` is a 4-bit gray block of 20 lines, LZO compressed. The left dot is in the low nibble, and `F` is black. The gray job uses `BE 00 01` and speed 40.
+- The lattice frames (`A6`) are never sent.
+- 1-bit job order: `A4 33`, `AF`, `BE`, `BD 0A`, lines, `BD 19`, `A1 30 00` twice, `A3`.
+
+Status (`A3` reply, byte 0 flags as the app reads them):
+
+| Bit | App meaning | Seen on the X5h |
+|---|---|---|
+| `0x01` | No paper | Yes, also when the lid is open |
+| `0x02` | Lid open | No |
+| `0x04` | Overheat | Not tested |
+| `0x08` | Low battery | Not tested |
+| `0x10` | Charging | No, also not with the USB cable in |
+| `0x80` | Printing | Not seen |
+
+- Byte 2 is the battery level. The app shows 6 bars for raw values `0x23` to `0x28`, which matches our 0.1 V reading (3.5 V to 4.0 V).
+- Byte 1 is ignored on label-capable models such as the X5h.
+- `A8` reply: byte 0 (`0x78`) is a device type id, and byte 1 is a WiFi link state. The rest is the firmware version. The app waits for this reply after a connect before it prints.
+- `BB` reply: an activation code. All zeros means "not activated".
+- `BA`: the app never sends it.
 
 ## Open questions for the library
 
