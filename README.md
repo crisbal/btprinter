@@ -12,6 +12,9 @@ uv run btprinter text "Hello" --size 32 --align center
 echo "from stdin" | uv run btprinter text - --energy 16000
 uv run btprinter md "# Title\n\nSome **bold** text"
 uv run btprinter md --file notes.md --preview notes.png
+uv run btprinter image photo.jpg --energy 16000
+uv run btprinter image photo.jpg --gamma 1.6 --preview photo.png
+uv run btprinter image photo.jpg --dither all --preview grid.png
 ```
 
 Options for `text` and `md`:
@@ -27,6 +30,17 @@ Options for `text` and `md`:
 | `--mono` | off | `text` only. Use DejaVu Sans Mono. All characters have the same width, so columns line up. |
 | `--align` | `left` | `left`, `center`, or `right`. |
 | `--feed` | 80 | Lines to feed after the print. |
+
+Options for `image` (also `--energy`, `--speed`, `--feed` and `--preview`):
+
+| Option | Default | Description |
+|---|---|---|
+| `--gamma` | 1.3 | Midtone brightness. Above 1 prints lighter. Thermal dots spread on the paper, so prints come out darker than the preview. |
+| `--sharpen` | 100 | Unsharp mask strength in percent. 0 turns it off. |
+| `--no-rotate` | off | Do not turn landscape images. |
+| `--dither` | `stucki` | Dither method: `threshold`, `floyd-steinberg`, `floyd-steinberg-noise`, `pillow-floyd-steinberg`, `atkinson`, `jarvis`, `stucki`, `burkes`, `sierra`, `sierra-lite`, `bayer`, `blue-noise`, `halftone`, or `halftone6`. With `--preview`, `all` saves one image with the original and all methods in a grid. |
+
+`--preview` shows the dots as they print, but turned back upright. `--gamma` and `--sharpen` apply to all methods.
 
 Use `--address` to select one printer if more than one is near. Use `-v` to log the replies from the printer.
 
@@ -69,9 +83,23 @@ Sync helper:
 ```python
 import btprinter
 btprinter.print_text("Hello", config=btprinter.Config(energy=16000))
+btprinter.print_image("photo.jpg", gamma=1.5)
 ```
 
-`Printer.print_image` is not implemented yet.
+## Images
+
+`btprinter image` and `Printer.print_image()` print photos and pictures:
+
+1. The image turns upright from its EXIF orientation.
+2. If the image is wider than it is tall, it turns 90 degrees clockwise. The long side then runs along the paper, and the print uses the full width.
+3. The image becomes grayscale, scales to 384 dots wide, and gets autocontrast, sharpening, and the gamma curve. Transparent areas become white.
+4. Stucki error diffusion with serpentine scanning turns the gray levels into black and white dots. `--dither` selects a different method.
+
+To compare all methods on public-domain test images in one HTML page, run:
+
+```sh
+uv run python scripts/dither_compare.py   # writes build/dither/index.html
+```
 
 ## Known limits
 

@@ -1,4 +1,4 @@
-"""Command line interface: btprinter {scan,status,feed,text,md}."""
+"""Command line interface: btprinter {scan,status,feed,text,md,image}."""
 
 import argparse
 import asyncio
@@ -6,19 +6,26 @@ import logging
 import sys
 from pathlib import Path
 
+from PIL import Image
+
+from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, METHODS, comparison_sheet, dither_image
 from .markdown import markdown_blocks
 from .printer import Config, Printer, PrinterError, scan
 from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED
 from .render import DEFAULT_FONT_SIZE, Block, render_image, text_blocks, threshold
 
 
-def add_print_options(parser: argparse.ArgumentParser) -> None:
+def add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--energy", type=int, default=DEFAULT_ENERGY)
     parser.add_argument("--speed", type=int, default=DEFAULT_SPEED)
-    parser.add_argument("--size", type=int, default=DEFAULT_FONT_SIZE, help="base font size in dots")
-    parser.add_argument("--align", choices=["left", "center", "right"], default="left")
     parser.add_argument("--feed", type=int, default=80, help="lines to feed after printing")
     parser.add_argument("--preview", metavar="PNG", help="save the rendered output to a PNG, do not print")
+
+
+def add_print_options(parser: argparse.ArgumentParser) -> None:
+    add_job_options(parser)
+    parser.add_argument("--size", type=int, default=DEFAULT_FONT_SIZE, help="base font size in dots")
+    parser.add_argument("--align", choices=["left", "center", "right"], default="left")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,6 +52,19 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("text", nargs="?")
     source.add_argument("--file", type=Path, help="read Markdown from a file")
     add_print_options(md)
+
+    image = sub.add_parser("image", help="print a photo or picture (dithered)")
+    image.add_argument("file", type=Path)
+    add_job_options(image)
+    image.add_argument("--gamma", type=float, default=DEFAULT_GAMMA, help="above 1 prints lighter")
+    image.add_argument("--sharpen", type=float, default=DEFAULT_SHARPEN, help="unsharp mask in percent, 0 is off")
+    image.add_argument("--no-rotate", dest="rotate", action="store_false", help="do not turn landscape images")
+    image.add_argument(
+        "--dither",
+        choices=[*METHODS, "all"],
+        default=DEFAULT_METHOD,
+        help="dither method. 'all' (only with --preview) shows all methods in one grid",
+    )
     return parser
 
 
@@ -60,6 +80,15 @@ def blocks_for(args: argparse.Namespace, text: str) -> list[Block]:
     return text_blocks(text, args.font, args.size, args.align, args.bold, args.mono)
 
 
+def save_preview(img: Image.Image, args: argparse.Namespace) -> None:
+    """Save the image as it prints, but upright. With `--dither all`, a grid of all methods."""
+    if args.dither == "all":
+        out = comparison_sheet(img, args.rotate, args.gamma, args.sharpen)
+    else:
+        out = dither_image(img, args.rotate, args.gamma, args.sharpen, args.dither, upright=True)
+    out.save(args.preview)
+
+
 async def run(args: argparse.Namespace) -> None:
     if args.command == "scan":
         for device in await scan():
@@ -73,9 +102,19 @@ async def run(args: argparse.Namespace) -> None:
             threshold(render_image(blocks_for(args, text))).save(args.preview)
             return
 
+    if args.command == "image":
+        img = Image.open(args.file)
+        if args.preview:
+            save_preview(img, args)
+            return
+        if args.dither == "all":
+            sys.exit("error: --dither all needs --preview")
+
     config = Config()
+    if args.command in ("text", "md", "image"):
+        config = Config(energy=args.energy, speed=args.speed, feed_after=args.feed)
     if args.command in ("text", "md"):
-        config = Config(energy=args.energy, speed=args.speed, feed_after=args.feed, font_size=args.size)
+        config.font_size = args.size
     if args.command == "text":
         config.font_path, config.bold, config.mono = args.font, args.bold, args.mono
 
@@ -92,6 +131,8 @@ async def run(args: argparse.Namespace) -> None:
             await printer.print_text(text, align=args.align)
         elif args.command == "md":
             await printer.print_markdown(text, align=args.align)
+        elif args.command == "image":
+            await printer.print_image(img, args.rotate, args.gamma, args.sharpen, args.dither)
 
 
 def main() -> None:

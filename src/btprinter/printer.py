@@ -3,14 +3,17 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
+from PIL import Image
 
 from . import protocol
 from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED, Frame, Status
+from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, dither_image
 from .markdown import markdown_blocks
-from .render import DEFAULT_FONT_SIZE, render_blocks, render_text
+from .render import DEFAULT_FONT_SIZE, pack_image, render_blocks, render_text
 
 log = logging.getLogger(__name__)
 
@@ -211,5 +214,14 @@ class Printer:
         """Print Markdown with the bundled fonts. `align` is the start value."""
         await self.print_lines(render_blocks(markdown_blocks(text, size or self.config.font_size, align)))
 
-    async def print_image(self, *args, **kwargs) -> None:
-        raise NotImplementedError("image printing is not implemented yet")
+    async def print_image(
+        self,
+        image: Image.Image | str | Path,
+        rotate: bool = True,
+        gamma: float = DEFAULT_GAMMA,
+        sharpen: float = DEFAULT_SHARPEN,
+        method: str = DEFAULT_METHOD,
+    ) -> None:
+        """Print a photo or picture. `method` is a name from `dither.METHODS`."""
+        img = image if isinstance(image, Image.Image) else Image.open(image)
+        await self.print_lines(pack_image(dither_image(img, rotate, gamma, sharpen, method)))

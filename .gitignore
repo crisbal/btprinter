@@ -2,3 +2,4 @@ repos/
 .venv/
 __pycache__/
 *.pyc
+build/
