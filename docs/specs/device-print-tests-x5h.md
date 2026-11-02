@@ -56,3 +56,20 @@ Each level was one complete job (steps 2 to 9 above) on the same connection. Eac
 | 32000 | Not rated |
 
 Decision: the library uses 12000 as the default energy. The energy must be a configuration value, so that the user can select a darker print (16000 to 24000).
+
+## Test 4: long job and flow control
+
+A Markdown sample of 867 lines (48711 bytes) was sent in one stream, with no pauses.
+
+Result without flow control:
+
+- The host sent all data in 5.7 s. The printer needed 20 s to print it.
+- The printer sent no pause message (`AE`).
+- After about 600 lines, the printer dropped lines. The text looked squashed, and the last blocks were unreadable.
+
+Result with `A3` flow control (segments of about 6000 bytes, each followed by `A3`, at most two unanswered):
+
+- The `A3` replies arrived every 2.9 s, one per segment of about 105 lines. This gives about 36 lines per second.
+- The full sample printed correctly in 24.2 s.
+
+Conclusion: the X5h buffer holds more than 12 KB but less than about 30 KB. The printer has no working pause message, so the host must limit the data in flight.

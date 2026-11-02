@@ -142,6 +142,15 @@ def print_job(
     feed_after: int = 80,
 ) -> bytes:
     """All frames for one print job, in the order confirmed on the X5h."""
+    return b"".join(print_job_frames(lines, energy, speed, feed_after))
+
+
+def print_job_frames(
+    lines: list[bytes],
+    energy: int = DEFAULT_ENERGY,
+    speed: int = DEFAULT_SPEED,
+    feed_after: int = 80,
+) -> list[bytes]:
     frames = [
         set_quality(),
         set_speed(speed),
@@ -155,7 +164,7 @@ def print_job(
     ]
     if feed_after:
         frames += [set_speed(FEED_SPEED), feed(feed_after)]
-    return b"".join(frames)
+    return frames
 
 
 @dataclass(frozen=True)

@@ -24,6 +24,8 @@ CHUNK_DELAY = 0.02
 CONNECT_TIMEOUT = 30.0
 REPLY_TIMEOUT = 5.0
 DONE_TIMEOUT = 60.0
+SEGMENT_BYTES = 6000  # about 100 image lines
+SEGMENTS_IN_FLIGHT = 2
 
 
 class PrinterError(Exception):
@@ -152,8 +154,38 @@ class Printer:
             if not status.ok:
                 raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
         cfg = self.config
-        await self.send(protocol.print_job(lines, cfg.energy, cfg.speed, cfg.feed_after))
+        await self.send_paced(protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after))
         await self.wait_done()
+
+    async def send_paced(self, frames: list[bytes]) -> None:
+        """Send frames without overflowing the printer buffer.
+
+        The X5h sends no pause message when its buffer is full. It drops data instead.
+        So send segments that each end with an A3 query, and keep at most
+        SEGMENTS_IN_FLIGHT segments unanswered. The printer answers A3 only after it
+        prints the data before it.
+        """
+        pending: list[asyncio.Future[Frame]] = []
+        segment = bytearray()
+        for i, frame in enumerate(frames):
+            segment += frame
+            if len(segment) < SEGMENT_BYTES and i < len(frames) - 1:
+                continue
+            if len(pending) >= SEGMENTS_IN_FLIGHT:
+                await self._wait_reply(pending.pop(0))
+            future = asyncio.get_running_loop().create_future()
+            self._waiters.setdefault(protocol.CMD_STATE, []).append(future)
+            pending.append(future)
+            await self.send(bytes(segment) + protocol.get_state())
+            segment.clear()
+        for future in pending:
+            await self._wait_reply(future)
+
+    async def _wait_reply(self, future: "asyncio.Future[Frame]") -> Frame:
+        try:
+            return await asyncio.wait_for(future, DONE_TIMEOUT)
+        except TimeoutError:
+            raise PrinterError("printer stopped answering during the print") from None
 
     async def print_text(
         self,

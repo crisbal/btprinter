@@ -50,7 +50,7 @@ All sources agree on this frame:
 | `A6` | Lattice start and end | 11 fixed bytes each | Patterns are in `cat-printer.md` |
 | `A8` | Device info | `00` | |
 | `A9` | Update device | `00` | |
-| `AE` | Flow control (from printer) | `10` pause, `00` resume | |
+| `AE` | Flow control (from printer) | `10` pause, `00` resume | The X5h never sends it. Use `A3` for flow control. |
 | `AF` | Energy | uint16 LE | See "Energy" |
 | `BD` | Speed | uint8 | 32 for images, 8 for feeds |
 | `BE` | Apply energy | `01` | |
@@ -82,9 +82,11 @@ Format 1 works on the user printer (measured). The library uses format 1. Send o
 
 ## Flow control and timing
 
-- Write in chunks of at most 182 bytes on this printer. Sources use 200 bytes (Cat-Printer, kitty-printer) or 20 bytes (tinyprint-x6h), with a delay of 4 to 20 ms between writes.
-- If the printer sends `51 78 AE 01 01 00 10 70 FF`, stop the writes. If it sends `51 78 AE 01 01 00 00 00 FF`, start again.
-- The printer sends no "job done" signal. Wait several seconds after the last feed before you disconnect. printable lost the last rows with a 500 ms wait and uses 5 s.
+- Write in chunks of at most 182 bytes on this printer. The library uses 180 bytes with a 20 ms delay.
+- The sources say that the printer sends `51 78 AE 01 01 00 10 70 FF` (pause) and `51 78 AE 01 01 00 00 00 FF` (resume). The X5h never sent these messages (measured). When its buffer is full, it drops print lines, and the print looks squashed.
+- The X5h answers `A3` only after it prints all data before it (measured). The library uses this for flow control: it sends the job in segments of about 6000 bytes, ends each segment with `A3`, and keeps at most two segments unanswered. See `device-print-tests-x5h.md`, test 4.
+- The printer prints about 36 lines per second at speed 32.
+- The final `A3` reply also tells the host that the job is done.
 
 ## Status
 
