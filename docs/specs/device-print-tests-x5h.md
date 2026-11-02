@@ -166,3 +166,11 @@ With test 5e (speed 10 slower than 32), speed 32 is the fastest and best value. 
 ## Test 10: gray flat against gray with dither
 
 The Einstein photo showed little difference between the two gray modes, because the texture of the photo hides the steps between levels. A smooth ramp (`build/dither/ramp/original.png`, 384 × 120, no sharpening and no gamma) printed in both modes. Result: gray with dither looked best. Gray flat showed the steps between the 13 levels. `--mode gray` (with dither) stays the gray default.
+
+## Test 11: print mode `BE 00` against `BE 01`
+
+The vendor app sends `BE 00` for images and `BE 01` for text. Four calibration rows (label, black bar, 1-dot checkerboard) printed at speed 32: `BE 00` and `BE 01`, each at energy 8000 and 10000.
+
+Result: with `BE 00`, the checkerboard printed darker. `BE 01` prints fine detail lighter at the same energy.
+
+Decision: the library keeps `BE 00` for all 1-bit jobs, because text with `BE 00` looked good in all earlier tests. `protocol.print_job_frames(..., mode=0x01)` selects the text mode.

@@ -203,6 +203,7 @@ def print_job_frames(
     speed: int = DEFAULT_SPEED,
     feed_after: int = 80,
     compress: bool = True,
+    mode: int = 0x00,
 ) -> list[bytes]:
     """Frames in the order of the vendor app: A4 33, AF, BE 00, BD, lines.
 
@@ -214,7 +215,7 @@ def print_job_frames(
     frames = [
         set_quality(0x33),
         set_energy(energy),
-        set_mode(0x00),
+        set_mode(mode),
         set_speed(speed),
         encode(bytes(BYTES_PER_LINE)),  # the first line must be blank
         *(encode(data) for data in lines),

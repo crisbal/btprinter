@@ -165,7 +165,7 @@ Darkness: the app has a slider from 1 to 7, default 4. The energy is `base × (1
 
 Commands and lines:
 
-- `BE` selects the mode: `00` image, `01` text, `00 01` gray.
+- `BE` selects the mode: `00` image, `01` text, `00 01` gray. On the X5h, `BE 01` prints fine detail lighter than `BE 00` at the same energy (measured, test 11). The library uses `00`.
 - `BF` is a run-length coded 1-bit line. Each byte is `pixel << 7 | run`, with a run of 1 to 127 dots, from left to right. The app uses `BF` when the result is 48 bytes or less, and `A2` otherwise.
 - `CF` is a 4-bit gray block of 20 lines, LZO compressed. The left dot is in the low nibble, and `F` is black. The gray job uses `BE 00 01` and speed 40.
 - The lattice frames (`A6`) are never sent.
