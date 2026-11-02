@@ -1,197 +1,181 @@
-# X5h printer specification: combined view
+# X5h printer specification
 
-This file combines the per-source specifications in this folder into one working specification for the X5h printer. Each per-source file follows `FORMAT.md`. When sources disagree, this file says so. Facts marked "measured" come from `device-scan-x5h.md`. All other facts come from source code or documents and need a print test.
+This file is the reference for the X5h thermal printer protocol, as the `btprinter` library uses it. It combines measurements on the real printer with the source code of other projects and of the vendor app.
 
-## Source files
+Each fact has a mark:
 
-| File | Source | Value for X5h |
-|---|---|---|
-| `device-scan-x5h.md` | BLE scan of the real printer | High. Real advertisement and GATT layout. |
-| `device-probe-x5h.md` | Query probe of the real printer | High. Real replies to `A3`, `A8`, `BB`. |
-| `device-print-tests-x5h.md` | Print tests on the real printer | High. Confirmed image format and energy values. |
-| `sources/parzivail-ble-thermal-printer.md` | parzivail article, gist with the Tiny Print model table | High. Only source with an `X5h-` model row. |
-| `sources/cat-printer.md` | NaitLee/Cat-Printer (Python, bleak) | High. Full command set and print sequence. |
-| `sources/kitty-printer.md` | NaitLee/kitty-printer (TypeScript, Web Bluetooth) | High. Status bits and scan on `af30`. |
-| `sources/printable.md` | cicloid/printable (Rust) | Medium. Timing data for X6h. Also documents an unrelated LX-D02 protocol. |
-| `sources/tinyprint-x6h.md` | nazarovmi/tinyprint-x6h (Python) | Medium. Only source with LZO compressed lines (`CF`). |
-| `sources/tinyprints.md` | StefanAvra/tinyprints and tinyprints-printer | None. Web app and a wired ESC/POS printer. |
-| `sources/tinyprint-app-protocol.md` | Vendor app Tiny Print 1.3.87, decompiled | High. All commands, job order, `BF` run-length lines, transport. |
-| `sources/tinyprint-app-models.md` | Vendor app Tiny Print 1.3.87, decompiled | High. The `X5h` model row and the darkness-to-energy formula. |
-| `sources/tinyprint-app-status.md` | Vendor app Tiny Print 1.3.87, decompiled | High. Meaning of the `A3`, `A8`, and `BB` replies. |
+- (measured): tested on the user printer. See the `device-*.md` files.
+- (app): from the decompiled vendor app Tiny Print 1.3.87. See `sources/tinyprint-app-*.md`.
+- (sources): from other open-source projects. See `sources/*.md`.
 
-## Device identity (measured)
+## Files
 
-- The BLE name is `X5h-0000`. The value `14DB` comes from the manufacturer company id `0xDB14`.
-- The advertisement contains service UUID `af30`.
-- The GATT service is `ae30`. Write commands to `ae01` (write without response). Notifications arrive on `ae02`.
-- The MTU on macOS is 185, so one write can carry 182 bytes.
-- Match the printer on the name prefix `X5h-` or on service `af30`. Do not match on `X5h-14DB`.
+| File | Content |
+|---|---|
+| `device-scan-x5h.md` | BLE advertisement and GATT layout of the printer (measured) |
+| `device-probe-x5h.md` | Replies to `A3`, `A8`, `BB`, `BA`, link stability, and the meaning of the `A3` bytes (measured) |
+| `device-print-tests-x5h.md` | Tests 1 to 11: image format, energy, flow control, command order, `BF`, gray mode, resync, speed (measured) |
+| `sources/tinyprint-app-protocol.md` | Vendor app: commands, job order, line encoding, transport |
+| `sources/tinyprint-app-models.md` | Vendor app: the `X5h` model row and the darkness formula |
+| `sources/tinyprint-app-status.md` | Vendor app: meaning of the `A3`, `A8`, and `BB` replies |
+| `sources/cat-printer.md`, `kitty-printer.md`, `printable.md`, `tinyprint-x6h.md`, `parzivail-ble-thermal-printer.md` | Other projects for this printer family |
+| `sources/tinyprints.md` | Not relevant: a web app and a wired ESC/POS printer |
+| `FORMAT.md` | Common section layout of the `sources/` files |
 
-The model table in the parzivail gist gives these values for `X5h-`: 384 dots per line, 200 dpi, `imgMTU` 180, `newCompress` true, gray print supported, energy about 5000. The X5h row is identical to the X6h row. The paper is 58 mm wide on this class of printer, but no source states the width for X5h.
+## Device
+
+| Item | Value |
+|---|---|
+| BLE name | `X5h-0000` (measured). The vendor app and the classic Bluetooth name show `X5h-14DB`. `14DB` matches the manufacturer id `0xDB14` in the advertisement. |
+| Advertised service | `af30` (measured) |
+| GATT service | `ae30` (measured) |
+| Write characteristic | `ae01`, write without response (measured) |
+| Notify characteristic | `ae02` (measured). `ae04`, `ae05`, and `ae3c` sent nothing. |
+| Firmware | `3.0.49`, from the `A8` reply (measured) |
+| Print head | 384 dots per line, 200 dpi, about 8 dots per mm (measured, app) |
+
+Match the printer on the name prefix `X5h-` or on the service `af30`. The vendor app uses classic Bluetooth (RFCOMM) for this model (app). The library uses BLE, which works for all features.
 
 ## Frame format
-
-All sources agree on this frame:
 
 ```
 51 78 | cmd | dir | len (uint16 LE) | payload | crc8 | FF
 ```
 
-- `dir` is `00` for host to printer and `01` for printer to host.
-- `crc8` uses polynomial `0x07` and initial value `0`. It covers the payload only. The full table is in `cat-printer.md` and `kitty-printer.md`. Test value: CRC of `35` is `8B`.
-- Some models (GB03) send `12` before `51 78`. No source says that X5h needs it.
+- `dir` is `00` from host to printer and `01` from printer to host (measured).
+- `crc8`: polynomial `0x07`, initial value `0`, over the payload only (measured). Test value: CRC of `35` is `8B`.
+- Replies use the same frame (measured).
+- The X5h does not need the `12` prefix that some other models use (measured, app).
 
 ## Commands
 
-| Cmd | Name | Payload | Note |
+| Cmd | Name | Payload | Use on the X5h |
 |---|---|---|---|
-| `A1` | Feed paper | uint16 LE, lines | |
-| `A0` | Retract paper | uint16 LE, lines | kitty-printer only |
-| `A2` | Bitmap line | 48 bytes, 1 bit per dot | Uncompressed |
-| `A3` | Get state | `00` | Reply format is not documented |
-| `A4` | Quality or DPI | `31`..`35`, sources use `32` or `33` | |
-| `A6` | Lattice start and end | 11 fixed bytes each | Patterns are in `cat-printer.md` |
-| `A8` | Device info | `00` | |
-| `A9` | Update device | `00` | |
-| `AE` | Flow control (from printer) | `10` pause, `00` resume | The X5h never sends it. Use `A3` for flow control. |
-| `AF` | Energy | uint16 LE | See "Energy" |
-| `BD` | Speed | uint8 | 32 for images, 8 for feeds |
-| `BE` | Apply energy | `01` | |
-| `CF` | Compressed line block | raw len LE16, comp len LE16, LZO1X-1 data | tinyprint-x6h only, 4-bit gray |
+| `A1` | Feed | uint16 LE, lines | Used (measured) |
+| `A2` | Raw 1-bit line | 48 bytes | Used when `BF` would be longer (measured) |
+| `A3` | Get state | `00` | Used. Reply: 3 bytes, see "Status" (measured) |
+| `A4` | Quality | `31` to `35`. The app sends `33`. | Used, `33` (measured) |
+| `A8` | Device info | `00` | Reply: `78 00 03` + firmware string + `00` (measured) |
+| `AE` | Flow control, from the printer | `10` pause, `00` resume | Never sent over BLE (measured) |
+| `AF` | Energy | uint16 LE | Used (measured) |
+| `BB` | Device id | `00` | Reply: 6 zero bytes, "not activated" (measured, app) |
+| `BD` | Speed | uint8 | Used: 32 for 1-bit, 40 for gray, 8 for feeds (measured) |
+| `BE` | Print mode | `00` image, `01` text, `00 01` gray | Used: `00` for 1-bit, `00 01` for gray (measured) |
+| `BF` | Run-length 1-bit line | 1 to 48 bytes | Used (measured) |
+| `CF` | Gray block | raw length LE16, LZO length LE16, LZO1X data | Used for gray (measured) |
+| `A0` | Retract | uint16 LE | Not used |
+| `A6` | Lattice | 11 bytes | Not used. The app never sends it (app). |
+| `A9` | Update device | `00` | Not used |
+| `BA` | Battery | `00` | No reply (measured). The app never sends it (app). |
+| `CE` | LZO block of 1-bit lines | like `CF` | Not used. LZO for 1-bit is off for the X5h (app). |
 
-## Image data
+## Status (`A3` reply)
 
-Two formats exist:
-
-1. 1 bit per dot, command `A2`. Each line is 48 bytes (384 dots). The leftmost dot is the low bit of each byte. A 1 bit prints black. Cat-Printer, kitty-printer, printable, and parzivail use this format.
-2. 4 bits per dot, command `CF`. Each byte holds two dots. On the X5h, the left dot is in the low nibble (measured). tinyprint-x6h puts it in the high nibble. `F` is black. Blocks of 20 lines are LZO compressed. tinyprint-x6h uses this format on X6h. The `newCompress` and gray print flags for X5h suggest that the X5h also accepts it.
-
-Format 1 works on the user printer (measured). The library uses format 1. Format 2 also works (measured, `device-print-tests-x5h.md` test 7): the left dot is in the low nibble, and levels 1 to 3 print white at energy 4715. LZO blocks can hold the raw bytes as one literal run, so no LZO library is needed. Send one blank line first (parzivail, printable).
-
-## Print sequence (library, from the vendor app)
-
-1. Connect and subscribe to notifications on `ae02`.
-2. Send `A3` and check byte 0 of the reply (paper).
-3. Send `A4 33` (quality), `AF` (energy), `BE 00` (mode), `BD` (speed).
-4. Send one blank line, then one line frame per line: `BF` (run-length) if it is 48 bytes or less, else `A2`.
-5. Send `BD 08` and `A1` (feed).
-6. Send `A3` and wait for the reply. The reply arrives when the printer finished.
-
-Use this order. With the older order below, the X5h applied the energy one job late (measured, `device-print-tests-x5h.md` test 5).
-
-## Print sequence (Cat-Printer and kitty-printer)
-
-1. Connect and subscribe to notifications on `ae02`.
-2. Send `A3` (get state).
-3. Send `A4` with `32` (quality).
-4. Send `BD` with `32` (speed).
-5. Send `AF` with the energy value.
-6. Send `BE` with `01` (apply energy).
-7. Send `A9` (update device).
-8. Send `A6` with the lattice start pattern.
-9. Send one `A2` per image line. Use `A1` for runs of blank lines.
-10. Send `A6` with the lattice end pattern.
-11. Send `BD` with `8`, then `A1` with the feed length.
-12. Send `A3`, wait, then disconnect.
-
-## Flow control and timing
-
-- Write in chunks of at most 182 bytes on this printer. The library uses 180 bytes with a 20 ms delay.
-- The sources say that the printer sends `51 78 AE 01 01 00 10 70 FF` (pause) and `51 78 AE 01 01 00 00 00 FF` (resume). The X5h never sent these messages (measured). When its buffer is full, it drops print lines, and the print looks squashed.
-- The X5h answers `A3` only after it prints all data before it (measured). The library uses this for flow control: it sends the job in segments of about 6000 bytes, ends each segment with `A3`, and keeps at most two segments unanswered. See `device-print-tests-x5h.md`, test 4.
-- The printer prints about 36 lines per second at speed 32.
-- The final `A3` reply also tells the host that the job is done.
-
-## Status
-
-kitty-printer reads byte 6 of notifications on `ae02`:
-
-| Bit | Meaning |
-|---|---|
-| `0x01` | Paper out |
-| `0x02` | Cover open |
-| `0x04` | Overheat |
-| `0x08` | Low power |
-| `0x10` | Pause |
-| `0x80` | Busy |
-
-No source documents battery level or the reply format of `A3` and `A8`.
-
-Measured on the X5h (`device-probe-x5h.md`), the `A3` reply payload has 3 bytes:
+The payload has 3 bytes (measured):
 
 | Byte | Meaning |
 |---|---|
-| 0 | Flags. `0x01` = no paper detected, also set when the lid is open. Other bits never appeared. |
-| 1 | Raw paper sensor value (likely). About 12-14 with paper, 26-27 without. |
-| 2 | Battery voltage in 0.1 V units (very likely). For example `28` = 4.0 V. It rises at once when the charger is plugged in. |
+| 0 | Flags. See the table below. |
+| 1 | Raw paper sensor value (likely). About 12 to 14 with paper, 26 to 27 without. The app ignores it on this model. |
+| 2 | Battery voltage in 0.1 V units. For example `27` is 3.9 V. It rises at once when the charger is plugged in. |
 
-The library turns the voltage into an estimated percentage with a piecewise linear lithium curve (3.0 V = 0 %, 3.5 V = 10 %, 3.7 V = 40 %, 4.0 V = 80 %, 4.2 V = 100 %). The label is "full" from 90 %, "good" from 40 %, "low" from 15 %, else "critical". The value is only an estimate and reads high while charging. `print_lines` logs a warning when the label is low or critical.
+Flags in byte 0:
 
-The printer drops the link for about 10 s when the lid opens or closes.
-
-## Energy
-
-The sources disagree:
-
-- Cat-Printer uses `0x4000` (16384).
-- kitty-printer and printable use 24000.
-- The Tiny Print table gives about 5000 for X5h and X6h.
-
-Measured on the user printer with the vendor app order (`device-print-tests-x5h.md`, test 5): 8000 to 12000 is good at speed 10 and at speed 32. The library default is 10000 at speed 32. The earlier ratings (12000 to 24000) were wrong, because the energy then applied one job late. The energy must be a configuration value. High energy can overheat the print head.
-
-## Vendor app findings (Tiny Print 1.3.87)
-
-The decompiled vendor app confirms the frame, the CRC-8, and most commands. Details are in `sources/tinyprint-app-*.md`. The facts below are new or differ from the other sources.
-
-Transport:
-
-- The app's `X5h` row has `useSPP=true`. The app talks to the X5h over classic Bluetooth (RFCOMM serial link), not BLE. The same frames go over both links.
-- This likely explains the two names. Classic Bluetooth shows the printer as `X5h-14DB`, and BLE shows it as `X5h-0000` (guess).
-- The app handles `AE` pause and resume, but the X5h never sent them over BLE (measured). The printer possibly sends them only over the classic link (guess).
-- The app never waits for an `A3` reply. It treats a job as done when the last byte is written.
-
-Model row for `X5h` (identical to `X6h`):
-
-| Field | Value |
-|---|---|
-| Image / text speed (`BD`) | 10 |
-| Gray image speed (`BD`) | 40 |
-| Image / text / gray energy (`AF`) | 5000 / 8000 / 4715 |
-| Chunk size, interval | 180 bytes, 4 ms |
-| Width, dpi | 384 dots, 200 |
-| Quality (`A4`) | always `33` |
-
-Darkness: the app has a slider from 1 to 7, default 4. The energy is `base × (1 + (level − 4) × 0.15)`, so the highest value is 11600 for text. Our measured best values (16000 to 24000 at speed 32) are higher. The speed values differ too (10 against 32), so the two sets of numbers are not directly comparable.
-
-Commands and lines:
-
-- `BE` selects the mode: `00` image, `01` text, `00 01` gray. On the X5h, `BE 01` prints fine detail lighter than `BE 00` at the same energy (measured, test 11). The library uses `00`.
-- `BF` is a run-length coded 1-bit line. Each byte is `pixel << 7 | run`, with a run of 1 to 127 dots, from left to right. The app uses `BF` when the result is 48 bytes or less, and `A2` otherwise.
-- `CF` is a 4-bit gray block of 20 lines, LZO compressed. The left dot is in the low nibble, and `F` is black. The gray job uses `BE 00 01` and speed 40.
-- The lattice frames (`A6`) are never sent.
-- 1-bit job order: `A4 33`, `AF`, `BE`, `BD 0A`, lines, `BD 19`, `A1 30 00` twice, `A3`.
-
-Status (`A3` reply, byte 0 flags as the app reads them):
-
-| Bit | App meaning | Seen on the X5h |
+| Bit | Meaning (app) | Seen on the X5h |
 |---|---|---|
-| `0x01` | No paper | Yes, also when the lid is open |
-| `0x02` | Lid open | No |
+| `0x01` | No paper | Yes. Also set when the lid is open. |
+| `0x02` | Lid open | Never |
 | `0x04` | Overheat | Not tested |
 | `0x08` | Low battery | Not tested |
-| `0x10` | Charging | No, also not with the USB cable in |
-| `0x80` | Printing | Not seen |
+| `0x10` | Charging | Never, also not with the USB cable in |
+| `0x80` | Printing | Never |
 
-- Byte 2 is the battery level. The app shows 6 bars for raw values `0x23` to `0x28`, which matches our 0.1 V reading (3.5 V to 4.0 V).
-- Byte 1 is ignored on label-capable models such as the X5h.
-- `A8` reply: byte 0 (`0x78`) is a device type id, and byte 1 is a WiFi link state. The rest is the firmware version. The app waits for this reply after a connect before it prints.
-- `BB` reply: an activation code. All zeros means "not activated".
-- `BA`: the app never sends it.
+The library treats bits `0x01` to `0x08` as errors. It shows the battery as volts, an estimated percentage, and a label (full, good, low, critical). The app shows 6 bars for 3.5 V to 4.0 V (app).
 
-## Open questions for the library
+The printer drops the Bluetooth link for about 10 s when the lid opens or closes (measured).
 
-1. Answered: the X5h accepts uncompressed `A2` lines.
-2. Answered: energy 8000 to 12000. The default is 10000.
-3. What do the unknown bytes in the `A3` and `A8` replies mean (see `device-probe-x5h.md`)? Where is the battery level?
+## 1-bit print job
+
+Order (measured, the same as the app apart from speed, energy, and the end feed):
+
+1. `A3`. Check the flags.
+2. `A4 33`, `AF <energy>`, `BE 00`, `BD 20` (speed 32).
+3. One blank line, then one frame per line: `BF` if the run-length coded line has 48 bytes or less, else `A2`.
+4. `BD 08`, `A1 <feed lines>`.
+5. `A3`. The reply arrives when the printer has printed everything.
+
+Use this order. With the Cat-Printer order (`A4 32`, `BD`, `AF`, `BE 01`, `A9`, lattice), the X5h applied the energy one job late (measured, test 5).
+
+Line encoding:
+
+- `A2`: 48 bytes. The leftmost dot is the low bit of the first byte. A 1 bit prints black (measured).
+- `BF`: each byte is `black << 7 | run`, with a run of 1 to 127 dots, from left to right. An all-white line is `7F 7F 7F 03` (measured, app). Text jobs shrink to about 42 % of the `A2` size (measured).
+
+Settings (measured):
+
+| Setting | Value |
+|---|---|
+| Energy | 8000 to 12000 is good. Default 10000. Higher energy prints darker and slower. |
+| Speed | 32 is the fastest and best. 10, 48, and 64 were slower or worse. |
+| Mode | `BE 00`. `BE 01` prints fine detail lighter. |
+
+The printer keeps the last energy, also across connections (measured). Send `AF` in every job.
+
+The app uses speed 10 and energy 5000 (image) or 8000 (text), times a darkness factor from 0.55 to 1.45 (app).
+
+## Gray print job
+
+Order (measured, the same as the app apart from the block size and the end feed):
+
+1. `A3`. Check the flags.
+2. `A4 33`, `AF <energy>`, `BE 00 01`, `BD 28` (speed 40).
+3. 16 blank lines, then the image, in `CF` blocks of 10 lines. Each `CF` block is followed by `BD 28`.
+4. `BD 08`, `A1 <feed lines>`.
+5. `A3`.
+
+Gray data:
+
+- 4 bits per dot, two dots per byte, 192 bytes per line. The left dot is in the low nibble. `0` is white, `F` is black (measured).
+- At energy 4715, levels 1 to 3 print white. The library uses 13 levels: 0 and 4 to 15 (measured). The app uses 0 and 3 to 15 (app).
+- `CF` data is LZO1X. A real compressor (`lzallright`) halves the data. A literal-only LZO stream also works (measured).
+- Default gray energy: 4715 (app, measured).
+
+## Flow control
+
+The X5h sends no pause message over BLE, and it drops data when its buffer is full (measured, tests 4 and 8). The printed result then looks squashed or misses lines.
+
+The X5h answers `A3` only after it prints all data before it (measured). The library uses this for flow control:
+
+1. Split the job into segments. Each segment ends with `A3`.
+2. Keep a limited number of segments unanswered.
+3. Send the next segment when the reply to the oldest one arrives.
+
+| Job | Segment | In flight | Write delay |
+|---|---|---|---|
+| 1-bit | 100 lines or 6000 bytes | 2 | 20 ms |
+| Gray | 1 `CF` block (10 lines) | 6 (60 lines) | 20 ms |
+
+Writes are at most 180 bytes, and at most the size that the write characteristic allows. The X5h buffer holds about 12 KB of raw gray data, but less than 15.5 KB (measured, test 8).
+
+Print rates (measured): about 45 1-bit lines per second at speed 32, and about 28 gray lines per second at speed 40.
+
+Lost packets: if one BLE packet is lost, the printer reads all later data as part of the broken frame and stops answering. 4000 zero bytes fill up that frame, and the printer answers again (measured, test 9). 8 ms between writes lost a packet once. 20 ms did not.
+
+## Open questions
+
+1. Can the X5h tell an open lid from missing paper? Byte 1 was `1a` with the lid open and `1b` without paper, but only one reading each exists.
+2. Do higher gray energies make levels 1 to 3 visible? The calibration strip `btprinter calibrate --mode gray` can show this.
+3. Do the overheat (`0x04`) and low battery (`0x08`) flags appear on the X5h?
 4. What do the extra characteristics `ae03`, `ae04`, `ae05`, `ae10`, and the `ae3a` service do?
-5. Does the X5h need the `12` prefix or the lattice commands?
+5. What do bytes 1 and 2 of the `A8` reply mean? The app reads byte 1 as a WiFi link state (app).
+
+## History: source claims that the tests changed
+
+| Claim | Source | Result on the X5h |
+|---|---|---|
+| The printer sends `AE` pause messages | Cat-Printer, kitty-printer, app | Never over BLE. Flow control uses `A3`. |
+| Job order with `A9` and lattice frames | Cat-Printer, kitty-printer | Energy applies one job late. Use the app order. |
+| Energy 16384 or 24000 | Cat-Printer, kitty-printer | Too dark. 8000 to 12000 at speed 32. |
+| Gray: left dot in the high nibble | tinyprint-x6h | Blurry. The left dot is in the low nibble. |
+| Gray: 20-line blocks | app | Stops over BLE. 10-line blocks work. |
+| Bit `0x02` means lid open | kitty-printer, app | The X5h sets `0x01` for an open lid. |
