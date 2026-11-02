@@ -42,7 +42,7 @@ Options for `image` (also `--energy`, `--speed`, `--feed` and `--preview`):
 
 `--preview` shows the dots as they print, but turned back upright. `--gamma` and `--sharpen` apply to all methods.
 
-Use `--address` to select one printer if more than one is near. Use `-v` to log the replies from the printer.
+Use `--address` to select one printer if more than one is near. Each command logs its progress (scan, connect, lines printed). Use `-v` to also log the replies from the printer, or `-q` to log errors only.
 
 ## Markdown
 

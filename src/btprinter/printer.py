@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +30,7 @@ REPLY_TIMEOUT = 5.0
 DONE_TIMEOUT = 60.0
 SEGMENT_BYTES = 6000  # about 100 image lines
 SEGMENTS_IN_FLIGHT = 2
+DOTS_PER_MM = 8  # 203 dpi
 
 
 class PrinterError(Exception):
@@ -57,12 +59,14 @@ async def scan(timeout: float = 10.0) -> list[BLEDevice]:
 
 
 async def find(address: str | None = None, timeout: float = 15.0) -> BLEDevice:
+    log.info("scanning for %s", address or NAME_PREFIX + "* printer")
     if address:
         device = await BleakScanner.find_device_by_address(address, timeout=timeout)
     else:
         device = await BleakScanner.find_device_by_filter(_matches, timeout=timeout)
     if device is None:
         raise PrinterError(f"printer not found ({address or NAME_PREFIX + '*'})")
+    log.info("found %s (%s)", device.name, device.address)
     return device
 
 
@@ -87,14 +91,16 @@ class Printer:
 
     async def connect(self) -> None:
         device = await find(self.address)
-        log.info("connecting to %s (%s)", device.name, device.address)
+        log.info("connecting")
         self._client = BleakClient(device, timeout=CONNECT_TIMEOUT)
         await self._client.connect()
         await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
+        log.info("connected (MTU %d)", self._client.mtu_size)
 
     async def disconnect(self) -> None:
         if self._client and self._client.is_connected:
             await self._client.disconnect()
+            log.info("disconnected")
         self._client = None
 
     def _on_notify(self, _, data: bytearray) -> None:
@@ -147,6 +153,7 @@ class Printer:
         return await self.status(timeout)
 
     async def feed(self, lines: int) -> None:
+        log.info("feeding %d lines", lines)
         await self.send(protocol.set_speed(protocol.FEED_SPEED) + protocol.feed(lines))
         await self.wait_done()
 
@@ -156,9 +163,18 @@ class Printer:
             status = await self.status()
             if not status.ok:
                 raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
+            log.info("printer ready")
         cfg = self.config
-        await self.send_paced(protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after))
+        frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after)
+        count = sum(1 for f in frames if f[2] == protocol.CMD_LINE)
+        log.info(
+            "printing %d lines (%.0f mm), energy %d, speed %d",
+            count, count / DOTS_PER_MM, cfg.energy, cfg.speed,
+        )
+        start = time.monotonic()
+        await self.send_paced(frames)
         await self.wait_done()
+        log.info("done in %.1f s", time.monotonic() - start)
 
     async def send_paced(self, frames: list[bytes]) -> None:
         """Send frames without overflowing the printer buffer.
@@ -168,21 +184,29 @@ class Printer:
         SEGMENTS_IN_FLIGHT segments unanswered. The printer answers A3 only after it
         prints the data before it.
         """
-        pending: list[asyncio.Future[Frame]] = []
+        total = sum(1 for f in frames if f[2] == protocol.CMD_LINE)
+        pending: list[tuple[asyncio.Future[Frame], int]] = []
         segment = bytearray()
+        sent_lines = 0
         for i, frame in enumerate(frames):
             segment += frame
+            sent_lines += frame[2] == protocol.CMD_LINE
             if len(segment) < SEGMENT_BYTES and i < len(frames) - 1:
                 continue
             if len(pending) >= SEGMENTS_IN_FLIGHT:
-                await self._wait_reply(pending.pop(0))
+                await self._wait_segment(*pending.pop(0), total)
             future = asyncio.get_running_loop().create_future()
             self._waiters.setdefault(protocol.CMD_STATE, []).append(future)
-            pending.append(future)
+            pending.append((future, sent_lines))
             await self.send(bytes(segment) + protocol.get_state())
             segment.clear()
-        for future in pending:
-            await self._wait_reply(future)
+        for future, printed in pending:
+            await self._wait_segment(future, printed, total)
+
+    async def _wait_segment(self, future: "asyncio.Future[Frame]", printed: int, total: int) -> None:
+        await self._wait_reply(future)
+        if total:
+            log.info("printed %d/%d lines (%d%%)", printed, total, 100 * printed // total)
 
     async def _wait_reply(self, future: "asyncio.Future[Frame]") -> Frame:
         try:
@@ -200,6 +224,7 @@ class Printer:
     ) -> None:
         """Print text. `size`, `bold` and `mono` override the config for this call."""
         cfg = self.config
+        log.info("rendering text")
         lines = render_text(
             text,
             cfg.font_path,
@@ -212,6 +237,7 @@ class Printer:
 
     async def print_markdown(self, text: str, size: int | None = None, align: str = "left") -> None:
         """Print Markdown with the bundled fonts. `align` is the start value."""
+        log.info("rendering markdown")
         await self.print_lines(render_blocks(markdown_blocks(text, size or self.config.font_size, align)))
 
     async def print_image(
@@ -224,4 +250,5 @@ class Printer:
     ) -> None:
         """Print a photo or picture. `method` is a name from `dither.METHODS`."""
         img = image if isinstance(image, Image.Image) else Image.open(image)
+        log.info("dithering image %dx%d with %s", img.width, img.height, method)
         await self.print_lines(pack_image(dither_image(img, rotate, gamma, sharpen, method)))

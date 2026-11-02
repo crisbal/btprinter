@@ -22,6 +22,9 @@ def add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--preview", metavar="PNG", help="save the rendered output to a PNG, do not print")
 
 
+log = logging.getLogger("btprinter.cli")
+
+
 def add_print_options(parser: argparse.ArgumentParser) -> None:
     add_job_options(parser)
     parser.add_argument("--size", type=int, default=DEFAULT_FONT_SIZE, help="base font size in dots")
@@ -31,7 +34,9 @@ def add_print_options(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="btprinter")
     parser.add_argument("--address", help="BLE address (default: first X5h-* printer)")
-    parser.add_argument("-v", "--verbose", action="store_true")
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument("-v", "--verbose", action="store_true", help="also log printer replies")
+    verbosity.add_argument("-q", "--quiet", action="store_true", help="log errors only")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("scan", help="list printers")
@@ -87,6 +92,7 @@ def save_preview(img: Image.Image, args: argparse.Namespace) -> None:
     else:
         out = dither_image(img, args.rotate, args.gamma, args.sharpen, args.dither, upright=True)
     out.save(args.preview)
+    log.info("saved preview to %s", args.preview)
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -100,6 +106,7 @@ async def run(args: argparse.Namespace) -> None:
         text = read_input(args).rstrip("\n")
         if args.preview:
             threshold(render_image(blocks_for(args, text))).save(args.preview)
+            log.info("saved preview to %s", args.preview)
             return
 
     if args.command == "image":
@@ -137,7 +144,9 @@ async def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     args = build_parser().parse_args()
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING)
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    level = logging.DEBUG if args.verbose else logging.WARNING if args.quiet else logging.INFO
+    logging.getLogger("btprinter").setLevel(level)
     try:
         asyncio.run(run(args))
     except PrinterError as e:
