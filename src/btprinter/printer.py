@@ -23,7 +23,7 @@ ADV_SERVICE = "0000af30-0000-1000-8000-00805f9b34fb"
 WRITE_CHAR = "0000ae01-0000-1000-8000-00805f9b34fb"
 NOTIFY_CHAR = "0000ae02-0000-1000-8000-00805f9b34fb"
 
-CHUNK_SIZE = 180  # MTU 185 minus 3 bytes ATT header, rounded down
+CHUNK_SIZE = 180  # upper limit per write. macOS gives MTU 185, so 182 bytes fit
 CHUNK_DELAY = 0.02
 CONNECT_TIMEOUT = 30.0
 REPLY_TIMEOUT = 5.0
@@ -93,6 +93,7 @@ class Printer:
         self._waiters: dict[int, list[asyncio.Future[Frame]]] = {}
         self._closing = False
         self._lost = False
+        self.chunk_size = CHUNK_SIZE  # set from the write characteristic on connect
 
     async def __aenter__(self) -> "Printer":
         await self.connect()
@@ -108,7 +109,23 @@ class Printer:
         self._client = BleakClient(device, timeout=CONNECT_TIMEOUT, disconnected_callback=self._on_disconnect)
         await self._client.connect()
         await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
-        log.info("connected (MTU %d)", self._client.mtu_size)
+        self.chunk_size = await self._write_size()
+        log.info("connected (%d bytes per write)", self.chunk_size)
+
+    async def _write_size(self) -> int:
+        """Largest write without response, at most CHUNK_SIZE.
+
+        BlueZ reports MTU 23 for every link, so use the characteristic value. It can
+        start at the default of 20 and grow a moment after the connect.
+        """
+        char = self._client.services.get_characteristic(WRITE_CHAR)
+        if char is None:
+            return 20
+        for _ in range(4):
+            if char.max_write_without_response_size > 20:
+                break
+            await asyncio.sleep(0.5)
+        return max(20, min(CHUNK_SIZE, char.max_write_without_response_size))
 
     async def disconnect(self) -> None:
         self._closing = True
@@ -150,9 +167,10 @@ class Printer:
         if not self._client or not self._client.is_connected:
             raise PrinterError("connection lost" if self._lost else "not connected")
         chunk_delay = CHUNK_DELAY if chunk_delay is None else chunk_delay
-        for i in range(0, len(data), CHUNK_SIZE):
+        size = self.chunk_size
+        for i in range(0, len(data), size):
             await self._resume.wait()
-            await self._client.write_gatt_char(WRITE_CHAR, data[i : i + CHUNK_SIZE], response=False)
+            await self._client.write_gatt_char(WRITE_CHAR, data[i : i + size], response=False)
             await asyncio.sleep(chunk_delay)
 
     async def _query(self, request: bytes, cmd: int, timeout: float) -> Frame:

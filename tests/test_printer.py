@@ -29,6 +29,7 @@ class FakeX5h:
         self.received = 0  # lines received
         self.clock = 0.0  # time when the print queue is empty
         self.max_queued = 0
+        self.max_write = 0
         self.loop = asyncio.get_running_loop()
 
     def printed_at(self, t: float) -> int:
@@ -36,6 +37,7 @@ class FakeX5h:
 
     async def write_gatt_char(self, char, data, response=False):
         index, self.writes = self.writes, self.writes + 1
+        self.max_write = max(self.max_write, len(data))
         if index == self.drop_write:
             self.stuck = True
             return
@@ -87,12 +89,14 @@ def fast(monkeypatch):
     monkeypatch.setattr(printer_module, "SEGMENT_TIMEOUT", 0.3)
 
 
-def run(job, **fake):
+def run(job, chunk_size=None, **fake):
     """Run `job(printer)` against a FakeX5h. Returns (fake, error or None)."""
 
     async def main():
         p = Printer()
         p._client = FakeX5h(p, **fake)
+        if chunk_size:
+            p.chunk_size = chunk_size
         try:
             await job(p)
             return p._client, None
@@ -150,3 +154,10 @@ def test_unanswered_printer_is_resynced_before_a_job():
     fake, error = run(lambda p: p.print_lines(LINES[:50]), stuck=True)
     assert error is None
     assert fake.received == 51
+
+
+def test_writes_respect_a_small_link():
+    fake, error = run(lambda p: p.print_lines(LINES[:200]), chunk_size=20)
+    assert error is None
+    assert fake.max_write == 20
+    assert fake.received == 201
