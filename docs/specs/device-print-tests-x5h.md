@@ -142,3 +142,21 @@ Conclusions:
 - Small blocks keep the buffer fuller between refills. With 20-line blocks and 3 in flight, the buffer can fall to two blocks, and a short Bluetooth delay then stops the head.
 - Real LZO1X compression (`lzallright`, a wrapper around the C++ `lzokay` library, with ready-built wheels) halves the data: 50% for the plain gray photo, 55% for a dithered one. `python-lzo` decodes its output correctly. The printer accepts these blocks.
 - Working setting: 10-line `CF` blocks, LZO compressed, 6 blocks (60 lines) in flight, 8 ms between writes.
+
+## Test 9: library gray mode, lost data, and 1-bit speed
+
+Test 9a: `scripts/graycompare.py` with the library gray mode (`print_gray_lines`: 10-line LZO blocks, 6 in flight). With 8 ms between writes, the job stopped at 240 of 336 lines. The last block went out normally, and then the printer stopped answering. After that, `A3` got no reply at all.
+
+Test 9b: recovery. 4000 zero bytes, then `A3`. The printer answered `00 0e 27` again, with no restart. Likely cause: one BLE packet was lost. The printer then read all later data as part of the broken frame. The zero bytes filled up that frame. The library now does this resync when a status query or a segment gets no reply (`Printer.resync`).
+
+Test 9c: the same comparison with 20 ms between writes. All three images printed with no stops: 1-bit Stucki (321 lines) in 8.0 s, gray flat (336 lines) in 10.9 s, and gray with dither (336 lines) in 10.3 s. With LZO, gray needs about 4 KB/s, and 20 ms writes give about 9 KB/s. The library uses 20 ms for gray too.
+
+Test 9d: 1-bit text (218 lines, energy 10000) at different speeds.
+
+| Speed (`BD`) | Time | Print |
+|---|---|---|
+| 32 | 4.8 s | Best |
+| 48 | 4.8 s | Worse than 32 |
+| 64 | 6.3 s | Worse than 32 |
+
+With test 5e (speed 10 slower than 32), speed 32 is the fastest and best value. The printer prints about 45 1-bit lines per second. The BLE link is not the limit, because `BF` lines are short. The default stays at speed 32.
