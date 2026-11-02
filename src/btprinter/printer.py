@@ -1,0 +1,161 @@
+"""BLE connection to an X5h-class printer."""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+
+from bleak import BleakClient, BleakScanner
+from bleak.backends.device import BLEDevice
+
+from . import protocol
+from .protocol import DEFAULT_ENERGY, DEFAULT_SPEED, Frame, Status
+from .render import DEFAULT_FONT_SIZE, render_text
+
+log = logging.getLogger(__name__)
+
+NAME_PREFIX = "X5h-"
+ADV_SERVICE = "0000af30-0000-1000-8000-00805f9b34fb"
+WRITE_CHAR = "0000ae01-0000-1000-8000-00805f9b34fb"
+NOTIFY_CHAR = "0000ae02-0000-1000-8000-00805f9b34fb"
+
+CHUNK_SIZE = 180  # MTU 185 minus 3 bytes ATT header, rounded down
+CHUNK_DELAY = 0.02
+CONNECT_TIMEOUT = 30.0
+REPLY_TIMEOUT = 5.0
+DONE_TIMEOUT = 60.0
+
+
+class PrinterError(Exception):
+    pass
+
+
+@dataclass
+class Config:
+    energy: int = DEFAULT_ENERGY
+    speed: int = DEFAULT_SPEED
+    feed_after: int = 80
+    font_path: str | None = None
+    font_size: int = DEFAULT_FONT_SIZE
+
+
+def _matches(device: BLEDevice, adv) -> bool:
+    name = adv.local_name or device.name or ""
+    return name.startswith(NAME_PREFIX) or ADV_SERVICE in adv.service_uuids
+
+
+async def scan(timeout: float = 10.0) -> list[BLEDevice]:
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    return [device for device, adv in found.values() if _matches(device, adv)]
+
+
+async def find(address: str | None = None, timeout: float = 15.0) -> BLEDevice:
+    if address:
+        device = await BleakScanner.find_device_by_address(address, timeout=timeout)
+    else:
+        device = await BleakScanner.find_device_by_filter(_matches, timeout=timeout)
+    if device is None:
+        raise PrinterError(f"printer not found ({address or NAME_PREFIX + '*'})")
+    return device
+
+
+class Printer:
+    """Async printer client. Use as `async with Printer() as p: await p.print_text("hi")`."""
+
+    def __init__(self, address: str | None = None, config: Config | None = None):
+        self.address = address
+        self.config = config or Config()
+        self._client: BleakClient | None = None
+        self._rx = bytearray()
+        self._resume = asyncio.Event()
+        self._resume.set()
+        self._waiters: dict[int, list[asyncio.Future[Frame]]] = {}
+
+    async def __aenter__(self) -> "Printer":
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.disconnect()
+
+    async def connect(self) -> None:
+        device = await find(self.address)
+        log.info("connecting to %s (%s)", device.name, device.address)
+        self._client = BleakClient(device, timeout=CONNECT_TIMEOUT)
+        await self._client.connect()
+        await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
+
+    async def disconnect(self) -> None:
+        if self._client and self._client.is_connected:
+            await self._client.disconnect()
+        self._client = None
+
+    def _on_notify(self, _, data: bytearray) -> None:
+        self._rx.extend(data)
+        for frame in protocol.parse_frames(self._rx):
+            log.debug("rx cmd=%02x payload=%s", frame.cmd, frame.payload.hex(" "))
+            if frame.cmd == protocol.CMD_FLOW:
+                if frame.payload[:1] == bytes([protocol.FLOW_PAUSE]):
+                    self._resume.clear()
+                else:
+                    self._resume.set()
+                continue
+            waiters = self._waiters.get(frame.cmd)
+            while waiters:
+                future = waiters.pop(0)
+                if not future.done():
+                    future.set_result(frame)
+                    break
+
+    async def send(self, data: bytes) -> None:
+        if not self._client or not self._client.is_connected:
+            raise PrinterError("not connected")
+        for i in range(0, len(data), CHUNK_SIZE):
+            await self._resume.wait()
+            await self._client.write_gatt_char(WRITE_CHAR, data[i : i + CHUNK_SIZE], response=False)
+            await asyncio.sleep(CHUNK_DELAY)
+
+    async def _query(self, request: bytes, cmd: int, timeout: float) -> Frame:
+        future = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(cmd, []).append(future)
+        try:
+            await self.send(request)
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError:
+            raise PrinterError(f"no reply to command {cmd:#04x}") from None
+        finally:
+            if future in self._waiters.get(cmd, []):
+                self._waiters[cmd].remove(future)
+
+    async def status(self, timeout: float = REPLY_TIMEOUT) -> Status:
+        frame = await self._query(protocol.get_state(), protocol.CMD_STATE, timeout)
+        return Status.from_payload(frame.payload)
+
+    async def firmware(self) -> str:
+        frame = await self._query(protocol.get_info(), protocol.CMD_INFO, REPLY_TIMEOUT)
+        return protocol.parse_firmware(frame.payload)
+
+    async def wait_done(self, timeout: float = DONE_TIMEOUT) -> Status:
+        """The printer answers A3 only after it prints all data before it."""
+        return await self.status(timeout)
+
+    async def feed(self, lines: int) -> None:
+        await self.send(protocol.set_speed(protocol.FEED_SPEED) + protocol.feed(lines))
+        await self.wait_done()
+
+    async def print_lines(self, lines: list[bytes], check: bool = True) -> None:
+        """Print packed 48-byte lines (see render.pack_image)."""
+        if check:
+            status = await self.status()
+            if not status.ok:
+                raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
+        cfg = self.config
+        await self.send(protocol.print_job(lines, cfg.energy, cfg.speed, cfg.feed_after))
+        await self.wait_done()
+
+    async def print_text(self, text: str, size: int | None = None, align: str = "left") -> None:
+        cfg = self.config
+        lines = render_text(text, cfg.font_path, size or cfg.font_size, align)
+        await self.print_lines(lines)
+
+    async def print_image(self, *args, **kwargs) -> None:
+        raise NotImplementedError("image printing is not implemented yet")

@@ -1,0 +1,225 @@
+"""Frame format and command builders for X5h-class printers.
+
+See docs/specs/README.md for the protocol description.
+"""
+
+from dataclasses import dataclass
+
+WIDTH = 384
+BYTES_PER_LINE = WIDTH // 8
+
+HEADER = b"\x51\x78"
+FOOTER = 0xFF
+DIR_TO_PRINTER = 0x00
+DIR_FROM_PRINTER = 0x01
+
+CMD_RETRACT = 0xA0
+CMD_FEED = 0xA1
+CMD_LINE = 0xA2
+CMD_STATE = 0xA3
+CMD_QUALITY = 0xA4
+CMD_LATTICE = 0xA6
+CMD_INFO = 0xA8
+CMD_UPDATE = 0xA9
+CMD_FLOW = 0xAE
+CMD_ENERGY = 0xAF
+CMD_DEVICE_ID = 0xBB
+CMD_SPEED = 0xBD
+CMD_APPLY_ENERGY = 0xBE
+
+LATTICE_START = bytes.fromhex("aa551738445f5f5f44382c")
+LATTICE_END = bytes.fromhex("aa55170000000000000017")
+
+FLOW_PAUSE = 0x10
+FLOW_RESUME = 0x00
+
+DEFAULT_ENERGY = 12000
+DEFAULT_SPEED = 32
+FEED_SPEED = 8
+
+# Status flags in byte 0 of the A3 reply (from kitty-printer, not all confirmed).
+STATUS_PAPER_OUT = 0x01
+STATUS_COVER_OPEN = 0x02
+STATUS_OVERHEAT = 0x04
+STATUS_LOW_POWER = 0x08
+STATUS_PAUSED = 0x10
+STATUS_BUSY = 0x80
+
+
+def _make_crc_table() -> list[int]:
+    table = []
+    for i in range(256):
+        crc = i
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        table.append(crc)
+    return table
+
+
+_CRC_TABLE = _make_crc_table()
+
+
+def crc8(data: bytes) -> int:
+    """CRC-8, polynomial 0x07, initial value 0."""
+    crc = 0
+    for b in data:
+        crc = _CRC_TABLE[crc ^ b]
+    return crc
+
+
+def frame(cmd: int, payload: bytes, direction: int = DIR_TO_PRINTER) -> bytes:
+    return (
+        HEADER
+        + bytes([cmd, direction])
+        + len(payload).to_bytes(2, "little")
+        + payload
+        + bytes([crc8(payload), FOOTER])
+    )
+
+
+def _u16(value: int) -> bytes:
+    if not 0 <= value <= 0xFFFF:
+        raise ValueError(f"value {value} out of range 0..65535")
+    return value.to_bytes(2, "little")
+
+
+def get_state() -> bytes:
+    return frame(CMD_STATE, b"\x00")
+
+
+def get_info() -> bytes:
+    return frame(CMD_INFO, b"\x00")
+
+
+def feed(lines: int) -> bytes:
+    return frame(CMD_FEED, _u16(lines))
+
+
+def retract(lines: int) -> bytes:
+    return frame(CMD_RETRACT, _u16(lines))
+
+
+def set_speed(speed: int) -> bytes:
+    if not 0 <= speed <= 0xFF:
+        raise ValueError(f"speed {speed} out of range 0..255")
+    return frame(CMD_SPEED, bytes([speed]))
+
+
+def set_energy(energy: int) -> bytes:
+    return frame(CMD_ENERGY, _u16(energy))
+
+
+def apply_energy() -> bytes:
+    return frame(CMD_APPLY_ENERGY, b"\x01")
+
+
+def set_quality(value: int = 0x32) -> bytes:
+    return frame(CMD_QUALITY, bytes([value]))
+
+
+def update_device() -> bytes:
+    return frame(CMD_UPDATE, b"\x00")
+
+
+def lattice_start() -> bytes:
+    return frame(CMD_LATTICE, LATTICE_START)
+
+
+def lattice_end() -> bytes:
+    return frame(CMD_LATTICE, LATTICE_END)
+
+
+def line(data: bytes) -> bytes:
+    if len(data) != BYTES_PER_LINE:
+        raise ValueError(f"line must be {BYTES_PER_LINE} bytes, got {len(data)}")
+    return frame(CMD_LINE, data)
+
+
+def print_job(
+    lines: list[bytes],
+    energy: int = DEFAULT_ENERGY,
+    speed: int = DEFAULT_SPEED,
+    feed_after: int = 80,
+) -> bytes:
+    """All frames for one print job, in the order confirmed on the X5h."""
+    frames = [
+        set_quality(),
+        set_speed(speed),
+        set_energy(energy),
+        apply_energy(),
+        update_device(),
+        lattice_start(),
+        line(bytes(BYTES_PER_LINE)),  # the first line must be blank
+        *(line(data) for data in lines),
+        lattice_end(),
+    ]
+    if feed_after:
+        frames += [set_speed(FEED_SPEED), feed(feed_after)]
+    return b"".join(frames)
+
+
+@dataclass(frozen=True)
+class Frame:
+    cmd: int
+    direction: int
+    payload: bytes
+
+
+def parse_frames(buffer: bytearray) -> list[Frame]:
+    """Take all complete frames out of the buffer. Bytes before a header are dropped."""
+    frames = []
+    while True:
+        start = buffer.find(HEADER)
+        if start < 0:
+            del buffer[: max(0, len(buffer) - 1)]
+            return frames
+        del buffer[:start]
+        if len(buffer) < 6:
+            return frames
+        length = int.from_bytes(buffer[4:6], "little")
+        end = 6 + length + 2
+        if len(buffer) < end:
+            return frames
+        payload = bytes(buffer[6 : 6 + length])
+        valid = buffer[end - 2] == crc8(payload) and buffer[end - 1] == FOOTER
+        if valid:
+            frames.append(Frame(buffer[2], buffer[3], payload))
+            del buffer[:end]
+        else:
+            del buffer[:2]
+
+
+@dataclass(frozen=True)
+class Status:
+    flags: int
+    raw: bytes
+
+    @property
+    def paper_out(self) -> bool:
+        return bool(self.flags & STATUS_PAPER_OUT)
+
+    @property
+    def cover_open(self) -> bool:
+        return bool(self.flags & STATUS_COVER_OPEN)
+
+    @property
+    def overheat(self) -> bool:
+        return bool(self.flags & STATUS_OVERHEAT)
+
+    @property
+    def low_power(self) -> bool:
+        return bool(self.flags & STATUS_LOW_POWER)
+
+    @property
+    def ok(self) -> bool:
+        errors = STATUS_PAPER_OUT | STATUS_COVER_OPEN | STATUS_OVERHEAT | STATUS_LOW_POWER
+        return not self.flags & errors
+
+    @classmethod
+    def from_payload(cls, payload: bytes) -> "Status":
+        return cls(flags=payload[0] if payload else 0, raw=payload)
+
+
+def parse_firmware(payload: bytes) -> str:
+    """A8 reply: 3 unknown bytes, then a NUL-terminated version string."""
+    return payload[3:].split(b"\x00", 1)[0].decode("ascii", errors="replace")
