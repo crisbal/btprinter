@@ -160,3 +160,7 @@ Test 9d: 1-bit text (218 lines, energy 10000) at different speeds.
 | 64 | 6.3 s | Worse than 32 |
 
 With test 5e (speed 10 slower than 32), speed 32 is the fastest and best value. The printer prints about 45 1-bit lines per second. The BLE link is not the limit, because `BF` lines are short. The default stays at speed 32.
+
+## Test 10: gray flat against gray with dither
+
+The Einstein photo showed little difference between the two gray modes, because the texture of the photo hides the steps between levels. A smooth ramp (`build/dither/ramp/original.png`, 384 × 120, no sharpening and no gamma) printed in both modes. Result: gray with dither looked best. Gray flat showed the steps between the 13 levels. `--mode gray` (with dither) stays the gray default.
