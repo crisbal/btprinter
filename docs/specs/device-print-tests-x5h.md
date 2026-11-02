@@ -120,3 +120,25 @@ Conclusions:
 - Two dots per byte, with the left dot in the low nibble. The vendor app is right. tinyprint-x6h uses the high nibble first, which is wrong for the X5h.
 - Uncompressed (literal-only) LZO blocks work, so real compression is optional.
 - At energy 4715, levels 1 to 3 do not print. The usable levels are 0 (white) and 4 to 15, so 13 levels. The vendor app uses 14 levels and never sends 1 or 2.
+
+## Test 8: gray photo and flow control for gray data
+
+Tool: `scripts/graycompare.py` with the Einstein test photo (320 lines, 61440 bytes of 4-bit data). Gray energy 4715. Each run printed the photo with 13 levels (0 and 4 to 15), with no dither.
+
+| Run | `CF` block | Segments in flight | Write delay | LZO | Result |
+|---|---|---|---|---|---|
+| 1 | 20 lines | 2 × 6000 bytes | 20 ms | literal | Cut lines, then the job stopped halfway |
+| 2 | 20 lines | 3 blocks (11.6 KB) | 8 ms | literal | Smooth, 3 cut lines halfway |
+| 3 | 20 lines | 4 blocks (15.5 KB) | 8 ms | literal | Whole lines missing, jagged |
+| 4 | 10 lines | 6 blocks (11.6 KB) | 8 ms | literal | Good, a few short stops |
+| 5 | 10 lines | 6 blocks (about 5.8 KB) | 8 ms | `lzallright` | Perfect |
+
+Each segment ends with `A3`, as in the 1-bit flow control. A cut line appears where the print head stops, because the buffer ran empty.
+
+Conclusions:
+
+- In gray mode, the X5h buffer holds about 12 KB of raw gray data, but less than 15.5 KB. More data in flight drops lines.
+- The printer prints about 28 gray lines per second at speed 40 (`A3` replies every 0.33 to 0.39 s per 10-line block).
+- Small blocks keep the buffer fuller between refills. With 20-line blocks and 3 in flight, the buffer can fall to two blocks, and a short Bluetooth delay then stops the head.
+- Real LZO1X compression (`lzallright`, a wrapper around the C++ `lzokay` library, with ready-built wheels) halves the data: 50% for the plain gray photo, 55% for a dithered one. `python-lzo` decodes its output correctly. The printer accepts these blocks.
+- Working setting: 10-line `CF` blocks, LZO compressed, 6 blocks (60 lines) in flight, 8 ms between writes.

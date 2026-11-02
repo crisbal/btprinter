@@ -20,6 +20,7 @@ from btprinter.render import load_font
 CMD_GRAY_BLOCK = 0xCF
 GRAY_SPEED = 40
 BLOCK_LINES = 20
+COMPRESS = False  # True: real LZO1X compression with lzallright, else literal-only blocks
 LEVELS = 16
 
 
@@ -37,6 +38,12 @@ def lzo_literal(data: bytes) -> bytes:
         zeros = (k - 1) // 255
         head = b"\x00" + b"\x00" * zeros + bytes([k - 255 * zeros])
     return head + data + b"\x11\x00\x00"  # 11 00 00 = end of stream
+
+
+def lzo_compress(data: bytes) -> bytes:
+    from lzallright import LZOCompressor
+
+    return LZOCompressor().compress(data)
 
 
 def pack_gray(img: Image.Image, low_first: bool) -> list[bytes]:
@@ -90,7 +97,7 @@ def gray_job(lines: list[bytes], energy: int) -> list[bytes]:
     ]
     for i in range(0, len(lines), BLOCK_LINES):
         raw = b"".join(lines[i : i + BLOCK_LINES])
-        packed = lzo_literal(raw)
+        packed = lzo_compress(raw) if COMPRESS else lzo_literal(raw)
         payload = len(raw).to_bytes(2, "little") + len(packed).to_bytes(2, "little") + packed
         frames += [frame(CMD_GRAY_BLOCK, payload), set_speed(GRAY_SPEED)]
     frames += [set_speed(15), feed(48), feed(48)]
