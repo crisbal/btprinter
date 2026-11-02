@@ -1,5 +1,7 @@
 # Query probe of the user printer (X5h)
 
+Note: the test scripts named in this file (`scripts/probe.py`, `scripts/observe.py`, `scripts/printtest.py`, `scripts/graytest.py`) were removed later. They are in the git history. `btprinter monitor` and `btprinter calibrate` replace them.
+
 Probe date: 2026-11-02. Tool: `scripts/probe.py` (`bleak` on macOS). The script sends query commands to `ae01` and logs notifications on `ae02`, `ae04`, `ae05`, and `ae3c`. No print or feed commands were sent.
 
 ## Replies

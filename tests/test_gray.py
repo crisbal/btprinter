@@ -48,3 +48,11 @@ def test_gray_levels_rotates_landscape():
     assert gray.turned(img)
     levels = gray.gray_levels(img, mode="gray-flat")
     assert levels.shape[1] == 384 and levels.shape[0] == 768
+
+
+def test_calibration_strips_have_printer_line_sizes():
+    from btprinter import calibrate
+
+    assert all(len(line) == 48 for line in calibrate.energy_row("10000/32"))
+    ramp = calibrate.gray_ramp("gray 4715")
+    assert ramp and all(len(line) == 192 for line in ramp)

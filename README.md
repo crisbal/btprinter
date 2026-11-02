@@ -7,6 +7,7 @@ Python library and CLI for X5h-class Bluetooth thermal printers (BLE name `X5h-*
 ```sh
 uv run btprinter scan
 uv run btprinter status   # also shows battery voltage, estimated percent and label
+uv run btprinter monitor  # show each status change (paper, lid, battery); Ctrl-C stops
 uv run btprinter feed 64
 uv run btprinter text "Hello" --size 32 --align center
 echo "from stdin" | uv run btprinter text - --energy 16000
@@ -16,6 +17,9 @@ uv run btprinter image photo.jpg --energy 16000
 uv run btprinter image photo.jpg --gamma 1.6 --preview photo.png
 uv run btprinter image photo.jpg --dither all --preview grid.png
 uv run btprinter image photo.jpg --mode gray
+uv run btprinter calibrate                       # energy strips 6000 to 16000
+uv run btprinter calibrate --mode gray           # gray ramps at several energies
+uv run btprinter calibrate --levels 8000,10000 --speed 32
 ```
 
 Options for `text` and `md`:
@@ -104,6 +108,18 @@ To compare all methods on public-domain test images in one HTML page, run:
 ```sh
 uv run python scripts/dither_compare.py   # writes build/dither/index.html
 ```
+
+## Errors during a print
+
+The library checks the printer after each segment of a job:
+
+- If the paper runs out or the lid opens, the job stops with "paper out or lid open". The printer drops the Bluetooth link when the lid opens, so the error can also be "connection lost".
+- If the printer stops answering, a Bluetooth packet was probably lost. The library sends zero bytes to resync the printer, then stops the job with "lost data". The next job works without a printer restart.
+
+## Scripts
+
+- `scripts/dither_compare.py` writes an HTML page that compares all dither methods.
+- `scripts/graycompare.py IMAGE` prints one image as 1-bit Stucki, gray flat, and gray with dither. `--preview PNG` saves the three side by side.
 
 ## Known limits
 

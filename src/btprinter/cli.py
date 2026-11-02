@@ -1,14 +1,15 @@
-"""Command line interface: btprinter {scan,status,feed,text,md,image}."""
+"""Command line interface: btprinter {scan,status,monitor,feed,text,md,image,calibrate}."""
 
 import argparse
 import asyncio
 import logging
 import sys
+import time
 from pathlib import Path
 
 from PIL import Image
 
-from . import gray
+from . import calibrate, gray
 from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, METHODS, comparison_sheet, dither_image
 from .markdown import markdown_blocks
 from .printer import Config, Printer, PrinterError, scan
@@ -45,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("scan", help="list printers")
     sub.add_parser("status", help="show status and firmware")
 
+    monitor = sub.add_parser("monitor", help="poll the status and show each change (Ctrl-C stops)")
+    monitor.add_argument("--interval", type=float, default=1.0, help="seconds between queries")
+
     feed = sub.add_parser("feed", help="feed paper")
     feed.add_argument("lines", type=int, nargs="?", default=64)
 
@@ -80,7 +84,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="1bit: black and white dots (--dither). gray: 13 gray levels with a light "
         "dither. gray-flat: 13 gray levels, no dither",
     )
+    cal = sub.add_parser("calibrate", help="print test strips at several energies")
+    cal.add_argument("--mode", choices=["1bit", "gray"], default="1bit")
+    cal.add_argument("--levels", help="energies, comma separated (default depends on --mode)")
+    cal.add_argument("--speed", type=int, default=DEFAULT_SPEED, help="1-bit speed")
     return parser
+
+
+def status_line(status) -> str:
+    battery = (
+        f"{status.battery_voltage:.1f} V ({status.battery_percent}%, {status.battery_label})"
+        if status.battery_voltage is not None
+        else "?"
+    )
+    paper = "missing or lid open" if status.paper_out else "ok"
+    return f"paper {paper}, battery {battery}, raw {status.raw.hex(' ')}"
+
+
+async def monitor(args: argparse.Namespace) -> None:
+    """Poll A3 and print a line when the reply changes. Connect again after a drop."""
+    last = None
+    while True:
+        try:
+            async with Printer(args.address) as printer:
+                while True:
+                    line = status_line(await printer.status())
+                    if line != last:
+                        print(f"{time.strftime('%H:%M:%S')} {line}", flush=True)
+                        last = line
+                    await asyncio.sleep(args.interval)
+        except PrinterError as e:
+            print(f"{time.strftime('%H:%M:%S')} {e}, connecting again", flush=True)
+            last = None
+            await asyncio.sleep(1)
+
+
+async def run_calibrate(args: argparse.Namespace) -> None:
+    default = calibrate.DEFAULT_GRAY_LEVELS if args.mode == "gray" else calibrate.DEFAULT_LEVELS
+    levels = [int(v) for v in args.levels.split(",")] if args.levels else list(default)
+    async with Printer(args.address, Config(speed=args.speed)) as printer:
+        for i, energy in enumerate(levels):
+            printer.config.feed_after = 80 if i == len(levels) - 1 else 0
+            if args.mode == "gray":
+                printer.config.gray_energy = energy
+                await printer.print_gray_lines(calibrate.gray_ramp(f"gray energy {energy}"))
+            else:
+                printer.config.energy = energy
+                await printer.print_lines(calibrate.energy_row(f"{energy}/{args.speed}"))
 
 
 def read_input(args: argparse.Namespace) -> str:
@@ -112,6 +162,12 @@ async def run(args: argparse.Namespace) -> None:
     if args.command == "scan":
         for device in await scan():
             print(f"{device.address}  {device.name}")
+        return
+    if args.command == "monitor":
+        await monitor(args)
+        return
+    if args.command == "calibrate":
+        await run_calibrate(args)
         return
 
     text = None
@@ -172,3 +228,5 @@ def main() -> None:
         asyncio.run(run(args))
     except PrinterError as e:
         sys.exit(f"error: {e}")
+    except KeyboardInterrupt:
+        pass

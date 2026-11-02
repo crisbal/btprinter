@@ -1,5 +1,7 @@
 # Print tests on the user printer (X5h)
 
+Note: the test scripts named in this file (`scripts/probe.py`, `scripts/observe.py`, `scripts/printtest.py`, `scripts/graytest.py`) were removed later. They are in the git history. `btprinter monitor` and `btprinter calibrate` replace them.
+
 Test date: 2026-11-02. Tool: `scripts/printtest.py` (`bleak` on macOS, Pillow for text). The printer was next to the Mac, with no other device near.
 
 ## Write settings
