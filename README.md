@@ -6,7 +6,7 @@ Python library and CLI for X5h-class Bluetooth thermal printers (BLE name `X5h-*
 
 ```sh
 uv run btprinter scan
-uv run btprinter status
+uv run btprinter status   # also shows battery voltage, estimated percent and label
 uv run btprinter feed 64
 uv run btprinter text "Hello" --size 32 --align center
 echo "from stdin" | uv run btprinter text - --energy 16000

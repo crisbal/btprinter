@@ -48,6 +48,23 @@ STATUS_LOW_POWER = 0x08
 STATUS_PAUSED = 0x10
 STATUS_BUSY = 0x80
 
+# Single lithium cell, (volts, percent) points of a simple discharge curve.
+BATTERY_CURVE = (
+    (3.0, 0),
+    (3.3, 5),
+    (3.5, 10),
+    (3.6, 20),
+    (3.7, 40),
+    (3.8, 60),
+    (3.9, 70),
+    (4.0, 80),
+    (4.1, 90),
+    (4.2, 100),
+)
+BATTERY_FULL_PERCENT = 90
+BATTERY_GOOD_PERCENT = 40
+BATTERY_LOW_PERCENT = 15
+
 
 def _make_crc_table() -> list[int]:
     table = []
@@ -267,6 +284,43 @@ class Status:
     def battery_voltage(self) -> float | None:
         """Battery voltage in volts (byte 2 is in 0.1 V units). Rises while charging."""
         return self.raw[2] / 10 if len(self.raw) > 2 else None
+
+    @property
+    def battery_percent(self) -> int | None:
+        """Estimated charge, 0..100, from the voltage with a simple lithium curve.
+
+        This is only an estimate. It reads high while charging, because the
+        voltage jumps up when USB power is connected.
+        """
+        volts = self.battery_voltage
+        if volts is None:
+            return None
+        points = BATTERY_CURVE
+        if volts <= points[0][0]:
+            return 0
+        if volts >= points[-1][0]:
+            return 100
+        for (v0, p0), (v1, p1) in zip(points, points[1:]):
+            if volts <= v1:
+                return round(p0 + (p1 - p0) * (volts - v0) / (v1 - v0))
+        return 100
+
+    @property
+    def battery_label(self) -> str | None:
+        """Short label: "full", "good", "low" or "critical" (None without voltage).
+
+        Based on the estimated percentage, so it reads high while charging.
+        """
+        percent = self.battery_percent
+        if percent is None:
+            return None
+        if percent >= BATTERY_FULL_PERCENT:
+            return "full"
+        if percent >= BATTERY_GOOD_PERCENT:
+            return "good"
+        if percent >= BATTERY_LOW_PERCENT:
+            return "low"
+        return "critical"
 
     @property
     def ok(self) -> bool:

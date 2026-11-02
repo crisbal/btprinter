@@ -166,6 +166,13 @@ class Printer:
             if not status.ok:
                 raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
             log.info("printer ready")
+            if status.low_power or status.battery_label in ("low", "critical"):
+                log.warning(
+                    "battery is %s (%s V, about %s%%)",
+                    "low" if status.low_power else status.battery_label,
+                    status.battery_voltage,
+                    status.battery_percent,
+                )
         cfg = self.config
         frames = protocol.print_job_frames(lines, cfg.energy, cfg.speed, cfg.feed_after, cfg.rle)
         count = sum(1 for f in frames if f[2] in protocol.LINE_CMDS)

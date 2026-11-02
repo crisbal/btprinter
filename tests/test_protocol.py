@@ -126,3 +126,42 @@ def test_rle_round_trip_and_fallback():
     noisy = bytes(rng.randrange(256) for _ in range(48))
     assert protocol.line_auto(noisy)[2] == protocol.CMD_LINE
     assert protocol.line_auto(bytes([0xFF] * 48))[2] == protocol.CMD_LINE_RLE
+
+
+def _status(volts_raw: int | None, flags: int = 0) -> protocol.Status:
+    raw = bytes([flags, 13]) + (bytes([volts_raw]) if volts_raw is not None else b"")
+    return protocol.Status.from_payload(raw)
+
+
+def test_battery_percent_and_label():
+    cases = {
+        0x28: (80, "good"),  # 4.0 V
+        0x29: (90, "full"),  # 4.1 V
+        0x25: (40, "good"),  # 3.7 V
+        0x24: (20, "low"),  # 3.6 V
+        0x23: (10, "critical"),  # 3.5 V
+    }
+    for raw, (percent, label) in cases.items():
+        status = _status(raw)
+        assert status.battery_percent == percent
+        assert status.battery_label == label
+
+
+def test_battery_interpolates():
+    assert _status(0x26).battery_percent == 60  # 3.8 V
+    assert _status(0x20).battery_percent == 3  # 3.2 V, between 3.0 V (0) and 3.3 V (5)
+
+
+def test_battery_clamps():
+    assert _status(0).battery_percent == 0
+    assert _status(0x1E).battery_percent == 0  # 3.0 V
+    assert _status(0x2A).battery_percent == 100  # 4.2 V
+    assert _status(0xFF).battery_percent == 100
+    assert _status(0xFF).battery_label == "full"
+
+
+def test_battery_missing_byte():
+    status = protocol.Status.from_payload(b"\x00\x0d")
+    assert status.battery_voltage is None
+    assert status.battery_percent is None
+    assert status.battery_label is None

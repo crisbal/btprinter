@@ -125,6 +125,8 @@ Measured on the X5h (`device-probe-x5h.md`), the `A3` reply payload has 3 bytes:
 | 1 | Raw paper sensor value (likely). About 12-14 with paper, 26-27 without. |
 | 2 | Battery voltage in 0.1 V units (very likely). For example `28` = 4.0 V. It rises at once when the charger is plugged in. |
 
+The library turns the voltage into an estimated percentage with a piecewise linear lithium curve (3.0 V = 0 %, 3.5 V = 10 %, 3.7 V = 40 %, 4.0 V = 80 %, 4.2 V = 100 %). The label is "full" from 90 %, "good" from 40 %, "low" from 15 %, else "critical". The value is only an estimate and reads high while charging. `print_lines` logs a warning when the label is low or critical.
+
 The printer drops the link for about 10 s when the lid opens or closes.
 
 ## Energy

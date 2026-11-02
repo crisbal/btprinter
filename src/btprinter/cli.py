@@ -132,7 +132,10 @@ async def run(args: argparse.Namespace) -> None:
             print(f"ok:        {status.ok}")
             print(f"paper:     {'missing or lid open' if status.paper_out else 'ok'}")
             if status.battery_voltage is not None:
-                print(f"battery:   {status.battery_voltage:.1f} V")
+                print(
+                    f"battery:   {status.battery_voltage:.1f} V "
+                    f"(about {status.battery_percent}%, {status.battery_label})"
+                )
             print(f"flags:     {status.flags:#04x}")
             print(f"raw:       {status.raw.hex(' ')}")
         elif args.command == "feed":
