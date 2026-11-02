@@ -99,3 +99,24 @@ Decision: default energy 10000, default speed 32.
 The Markdown sample (867 lines) printed correctly with `BF` lines (`pixel << 7 | run`, see `sources/tinyprint-app-protocol.md`). The job had 20359 bytes instead of 48711 (42%).
 
 The print took 34.1 s, against 24.2 s with `A2` lines. In this run, the flow control also limited each segment to 100 lines. The cause of the slower print is not known. Test 5e (`BF` lines, 585 lines in 14.5 s, about 40 lines per second) was not slower than the `A2` result of test 4.
+
+## Test 7: 4-bit gray mode (`CF`)
+
+Tool: `scripts/graytest.py`. Job order from the vendor app: `A4 33`, `AF` (energy 4715), `BE 00 01` (gray, 16 levels), `BD 28` (speed 40), 16 blank lines, then `CF` blocks of 20 lines, each followed by `BD 28`, then `BD 0F` and two `A1 30 00`.
+
+`CF` payload: raw length (uint16 LE), packed length (uint16 LE), LZO1X data. The LZO data was a literal-only stream (the raw bytes, with an LZO header byte and the end marker `11 00 00`). This needs no LZO library. `python-lzo` decoded the streams correctly for sizes 0 to 7000 bytes.
+
+The print had a ramp of 16 bars (levels 0 to 15), and two text lines with different nibble orders.
+
+Result:
+
+- The printer accepted the job and answered `A3` at the end.
+- Levels 0 to 3 printed white. Levels 4 to 15 were all different shades. Level 15 was solid black.
+- Line A (left dot in the low nibble) was sharp. Line B (left dot in the high nibble) was blurry.
+
+Conclusions:
+
+- The X5h supports 4-bit gray printing over BLE.
+- Two dots per byte, with the left dot in the low nibble. The vendor app is right. tinyprint-x6h uses the high nibble first, which is wrong for the X5h.
+- Uncompressed (literal-only) LZO blocks work, so real compression is optional.
+- At energy 4715, levels 1 to 3 do not print. The usable levels are 0 (white) and 4 to 15, so 13 levels. The vendor app uses 14 levels and never sends 1 or 2.

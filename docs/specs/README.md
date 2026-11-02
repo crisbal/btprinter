@@ -64,9 +64,9 @@ All sources agree on this frame:
 Two formats exist:
 
 1. 1 bit per dot, command `A2`. Each line is 48 bytes (384 dots). The leftmost dot is the low bit of each byte. A 1 bit prints black. Cat-Printer, kitty-printer, printable, and parzivail use this format.
-2. 4 bits per dot, command `CF`. Each byte holds two dots, with the left dot in the high nibble. `F` is black. Blocks of 20 lines are LZO compressed. tinyprint-x6h uses this format on X6h. The `newCompress` and gray print flags for X5h suggest that the X5h also accepts it.
+2. 4 bits per dot, command `CF`. Each byte holds two dots. On the X5h, the left dot is in the low nibble (measured). tinyprint-x6h puts it in the high nibble. `F` is black. Blocks of 20 lines are LZO compressed. tinyprint-x6h uses this format on X6h. The `newCompress` and gray print flags for X5h suggest that the X5h also accepts it.
 
-Format 1 works on the user printer (measured). The library uses format 1. Send one blank line first (parzivail, printable).
+Format 1 works on the user printer (measured). The library uses format 1. Format 2 also works (measured, `device-print-tests-x5h.md` test 7): the left dot is in the low nibble, and levels 1 to 3 print white at energy 4715. LZO blocks can hold the raw bytes as one literal run, so no LZO library is needed. Send one blank line first (parzivail, printable).
 
 ## Print sequence (library, from the vendor app)
 
