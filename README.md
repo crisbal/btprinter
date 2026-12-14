@@ -129,3 +129,7 @@ The package contains DejaVu Sans (Regular, Bold, Oblique, Bold Oblique) and Deja
 ```sh
 uv run pytest
 ```
+
+## License
+
+MIT. See `LICENSE`.

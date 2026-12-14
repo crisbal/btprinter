@@ -3,6 +3,7 @@ name = "btprinter"
 version = "0.1.0"
 description = "Print to X5h-class Bluetooth thermal printers"
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "Cristian Baldi", email = "cristian@baldi.me" }
 ]
