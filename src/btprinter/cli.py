@@ -7,7 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image
+from bleak.exc import BleakError
+from PIL import Image, UnidentifiedImageError
 
 from . import calibrate, gray
 from .dither import DEFAULT_GAMMA, DEFAULT_METHOD, DEFAULT_SHARPEN, METHODS, comparison_sheet, dither_image
@@ -19,10 +20,10 @@ from .render import DEFAULT_FONT_SIZE, Block, render_image, text_blocks, thresho
 
 def add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--energy", type=int, help=f"heat energy (default {DEFAULT_ENERGY}, gray {DEFAULT_GRAY_ENERGY})"
+        "--energy", type=int, help=f"higher prints darker (default {DEFAULT_ENERGY}, gray {DEFAULT_GRAY_ENERGY})"
     )
     parser.add_argument("--speed", type=int, default=DEFAULT_SPEED)
-    parser.add_argument("--feed", type=int, default=80, help="lines to feed after printing")
+    parser.add_argument("--feed", type=int, default=80, help="blank lines after the print (8 lines = 1 mm)")
     parser.add_argument("--preview", metavar="PNG", help="save the rendered output to a PNG, do not print")
 
 
@@ -65,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--file", type=Path, help="read Markdown from a file")
     add_print_options(md)
 
-    image = sub.add_parser("image", help="print a photo or picture (dithered)")
+    image = sub.add_parser("image", help="print an image file")
     image.add_argument("file", type=Path)
     add_job_options(image)
     image.add_argument("--gamma", type=float, default=DEFAULT_GAMMA, help="above 1 prints lighter")
@@ -75,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dither",
         choices=[*METHODS, "all"],
         default=DEFAULT_METHOD,
-        help="dither method. 'all' (only with --preview) shows all methods in one grid",
+        help="'all' with --preview saves a grid of all methods",
     )
     image.add_argument(
         "--mode",
@@ -86,19 +87,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cal = sub.add_parser("calibrate", help="print test strips at several energies")
     cal.add_argument("--mode", choices=["1bit", "gray"], default="1bit")
-    cal.add_argument("--levels", help="energies, comma separated (default depends on --mode)")
+    cal.add_argument("--levels", type=energy_list, help="energies, comma separated, for example 8000,10000")
     cal.add_argument("--speed", type=int, default=DEFAULT_SPEED, help="1-bit speed")
     return parser
 
 
+def energy_list(value: str) -> list[int]:
+    try:
+        return [int(v) for v in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("use numbers separated by commas, for example 8000,10000") from None
+
+
+def battery_text(status) -> str:
+    if status.battery_voltage is None:
+        return "unknown"
+    return f"{status.battery_percent}% ({status.battery_voltage:.1f} V)"
+
+
 def status_line(status) -> str:
-    battery = (
-        f"{status.battery_voltage:.1f} V ({status.battery_percent}%, {status.battery_label})"
-        if status.battery_voltage is not None
-        else "?"
-    )
     paper = "missing or lid open" if status.paper_out else "ok"
-    return f"paper {paper}, battery {battery}, raw {status.raw.hex(' ')}"
+    line = f"paper {paper}, battery {battery_text(status)}"
+    if log.isEnabledFor(logging.DEBUG):
+        line += f", raw {status.raw.hex(' ')}"
+    return line
 
 
 async def monitor(args: argparse.Namespace) -> None:
@@ -114,14 +126,14 @@ async def monitor(args: argparse.Namespace) -> None:
                         last = line
                     await asyncio.sleep(args.interval)
         except PrinterError as e:
-            print(f"{time.strftime('%H:%M:%S')} {e}, connecting again", flush=True)
+            print(f"{time.strftime('%H:%M:%S')} {e}. Connecting again", flush=True)
             last = None
             await asyncio.sleep(1)
 
 
 async def run_calibrate(args: argparse.Namespace) -> None:
     default = calibrate.DEFAULT_GRAY_LEVELS if args.mode == "gray" else calibrate.DEFAULT_LEVELS
-    levels = [int(v) for v in args.levels.split(",")] if args.levels else list(default)
+    levels = args.levels or list(default)
     async with Printer(args.address, Config(speed=args.speed)) as printer:
         for i, energy in enumerate(levels):
             printer.config.feed_after = 80 if i == len(levels) - 1 else 0
@@ -160,8 +172,11 @@ def save_preview(img: Image.Image, args: argparse.Namespace) -> None:
 
 async def run(args: argparse.Namespace) -> None:
     if args.command == "scan":
-        for device in await scan():
+        devices = await scan()
+        for device in devices:
             print(f"{device.address}  {device.name}")
+        if not devices:
+            print("No printer found. Turn the printer on and run scan again.")
         return
     if args.command == "monitor":
         await monitor(args)
@@ -183,8 +198,6 @@ async def run(args: argparse.Namespace) -> None:
         if args.preview:
             save_preview(img, args)
             return
-        if args.dither == "all":
-            sys.exit("error: --dither all needs --preview")
 
     config = Config()
     if args.command in ("text", "md", "image"):
@@ -199,16 +212,12 @@ async def run(args: argparse.Namespace) -> None:
     async with Printer(args.address, config) as printer:
         if args.command == "status":
             status = await printer.status()
-            print(f"firmware:  {await printer.firmware()}")
-            print(f"ok:        {status.ok}")
             print(f"paper:     {'missing or lid open' if status.paper_out else 'ok'}")
-            if status.battery_voltage is not None:
-                print(
-                    f"battery:   {status.battery_voltage:.1f} V "
-                    f"(about {status.battery_percent}%, {status.battery_label})"
-                )
-            print(f"flags:     {status.flags:#04x}")
-            print(f"raw:       {status.raw.hex(' ')}")
+            print(f"battery:   {battery_text(status)}")
+            if status.overheat:
+                print("printer:   too hot")
+            print(f"firmware:  {await printer.firmware()}")
+            log.debug("flags %#04x, raw %s", status.flags, status.raw.hex(" "))
         elif args.command == "feed":
             await printer.feed(args.lines)
         elif args.command == "text":
@@ -220,7 +229,10 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if getattr(args, "dither", None) == "all" and not args.preview:
+        parser.error("--dither all needs --preview")
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     level = logging.DEBUG if args.verbose else logging.WARNING if args.quiet else logging.INFO
     logging.getLogger("btprinter").setLevel(level)
@@ -228,5 +240,11 @@ def main() -> None:
         asyncio.run(run(args))
     except PrinterError as e:
         sys.exit(f"error: {e}")
+    except FileNotFoundError as e:
+        sys.exit(f"error: file not found: {e.filename}")
+    except UnidentifiedImageError:
+        sys.exit(f"error: {args.file} is not an image")
+    except BleakError as e:
+        sys.exit(f"error: Bluetooth failed ({e}). Turn Bluetooth on and try again")
     except KeyboardInterrupt:
         pass

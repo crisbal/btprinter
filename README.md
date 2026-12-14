@@ -6,7 +6,7 @@ Python library and CLI for X5h-class Bluetooth thermal printers (BLE name `X5h-*
 
 ```sh
 uv run btprinter scan
-uv run btprinter status   # also shows battery voltage, estimated percent and label
+uv run btprinter status   # paper, battery and firmware
 uv run btprinter monitor  # show each status change (paper, lid, battery); Ctrl-C stops
 uv run btprinter feed 64
 uv run btprinter text "Hello" --size 32 --align center
@@ -26,7 +26,7 @@ Options for `text` and `md`:
 
 | Option | Default | Description |
 |---|---|---|
-| `--energy` | 10000 | Heat energy. 8000 to 12000 tested good. Higher prints darker. |
+| `--energy` | 10000 | Higher prints darker. 8000 to 12000 works well. |
 | `--speed` | 32 | Print speed value. |
 | `--size` | 24 | Font size in dots. |
 | `--preview` | off | Save the rendered output to a PNG file. Nothing prints. |
@@ -34,7 +34,7 @@ Options for `text` and `md`:
 | `--bold` | off | `text` only. Use DejaVu Sans Bold (or DejaVu Sans Mono Bold with `--mono`). |
 | `--mono` | off | `text` only. Use DejaVu Sans Mono. All characters have the same width, so columns line up. |
 | `--align` | `left` | `left`, `center`, or `right`. |
-| `--feed` | 80 | Lines to feed after the print. |
+| `--feed` | 80 | Blank lines after the print. 8 lines are 1 mm. |
 
 Options for `image` (also `--energy`, `--speed`, `--feed` and `--preview`):
 
@@ -46,9 +46,7 @@ Options for `image` (also `--energy`, `--speed`, `--feed` and `--preview`):
 | `--mode` | `1bit` | `1bit`: black and white dots (see `--dither`). `gray`: 13 gray levels with a light dither. `gray-flat`: 13 gray levels, no dither. Gray uses energy 4715 unless `--energy` is set. |
 | `--dither` | `stucki` | Dither method: `threshold`, `floyd-steinberg`, `floyd-steinberg-noise`, `pillow-floyd-steinberg`, `atkinson`, `jarvis`, `stucki`, `burkes`, `sierra`, `sierra-lite`, `bayer`, `blue-noise`, `halftone`, or `halftone6`. With `--preview`, `all` saves one image with the original and all methods in a grid. |
 
-`--preview` shows the dots as they print, but turned back upright. `--gamma` and `--sharpen` apply to all methods.
-
-Use `--address` to select one printer if more than one is near. Each command logs its progress (scan, connect, lines printed). Use `-v` to also log the replies from the printer, or `-q` to log errors only.
+If more than one printer is near, use `--address` to select one. Use `-v` for details, or `-q` for errors only.
 
 ## Markdown
 
@@ -67,7 +65,7 @@ Use `--address` to select one printer if more than one is near. Each command log
 | `<!-- align: center -->` | Alignment (`left`, `center`, `right`) for all blocks after the comment. `--align` sets the start value. |
 | `[text](url)` | Prints the link text only. |
 
-Images, tables, and HTML do not print. Markdown always uses the bundled fonts, because it needs matching regular, bold, and italic files.
+Images, tables, and HTML do not print. Markdown always uses the bundled fonts.
 
 ## Library
 
@@ -101,7 +99,7 @@ btprinter.print_image("photo.jpg", gamma=1.5)
 3. The image becomes grayscale, scales to 384 dots wide, and gets autocontrast, sharpening, and the gamma curve. Transparent areas become white.
 4. Stucki error diffusion with serpentine scanning turns the gray levels into black and white dots. `--dither` selects a different method.
 
-With `--mode gray`, step 4 is different. The printer prints real shades: each dot gets one of 13 levels (white, and the levels 4 to 15 of the printer's 16). A light Floyd-Steinberg dither spreads the rounding error between the levels. The data goes as LZO-compressed `CF` blocks of 10 lines (see `docs/specs/device-print-tests-x5h.md`, tests 7 and 8).
+With `--mode gray`, step 4 is different. The printer prints real shades: each dot gets one of 13 levels (white, and the levels 4 to 15 of the printer's 16). A light Floyd-Steinberg dither spreads the rounding error between the levels.
 
 To compare all methods on public-domain test images in one HTML page, run:
 
@@ -111,10 +109,7 @@ uv run python scripts/dither_compare.py   # writes build/dither/index.html
 
 ## Errors during a print
 
-The library checks the printer after each segment of a job:
-
-- If the paper runs out or the lid opens, the job stops with "paper out or lid open". The printer drops the Bluetooth link when the lid opens, so the error can also be "connection lost".
-- If the printer stops answering, a Bluetooth packet was probably lost. The library sends zero bytes to resync the printer, then stops the job with "lost data". The next job works without a printer restart.
+If the paper runs out or the lid opens, the print stops. Load paper, close the lid, and print again.
 
 ## Scripts
 
@@ -124,7 +119,6 @@ The library checks the printer after each segment of a job:
 ## Known limits
 
 - Only one device can connect to the printer. Close the vendor app on your phone, or the connection drops.
-- The printer sends no "job done" message. The library sends a status query after the job, and the printer answers it after it prints all data.
 
 ## Fonts
 

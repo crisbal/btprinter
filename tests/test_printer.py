@@ -126,7 +126,7 @@ def test_gray_job_stays_within_the_buffer():
 
 def test_paper_out_stops_the_job():
     fake, error = run(lambda p: p.print_lines(LINES), paper_out_after=150)
-    assert error is not None and "paper out or lid open" in str(error)
+    assert error is not None and "No paper, or the lid is open" in str(error)
     assert fake.received < len(LINES)
 
 

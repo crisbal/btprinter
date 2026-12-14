@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
 from bleak.backends.device import BLEDevice
 from PIL import Image
 
@@ -44,6 +45,17 @@ class PrinterError(Exception):
     pass
 
 
+def problem(status: Status) -> str:
+    """What stops a print, and what to do, for an error message."""
+    if status.paper_out or status.cover_open:
+        return "No paper, or the lid is open. Load paper and close the lid"
+    if status.overheat:
+        return "The printer is too hot. Let it cool down"
+    if status.low_power:
+        return "The battery is empty. Charge the printer"
+    return f"The printer is not ready (status {status.flags:#04x}). Restart the printer"
+
+
 @dataclass
 class Config:
     energy: int = DEFAULT_ENERGY
@@ -69,14 +81,14 @@ async def scan(timeout: float = 10.0) -> list[BLEDevice]:
 
 
 async def find(address: str | None = None, timeout: float = 15.0) -> BLEDevice:
-    log.info("scanning for %s", address or NAME_PREFIX + "* printer")
+    log.info("looking for %s", address or NAME_PREFIX + "* printer")
     if address:
         device = await BleakScanner.find_device_by_address(address, timeout=timeout)
     else:
         device = await BleakScanner.find_device_by_filter(_matches, timeout=timeout)
     if device is None:
-        raise PrinterError(f"printer not found ({address or NAME_PREFIX + '*'})")
-    log.info("found %s (%s)", device.name, device.address)
+        raise PrinterError("Printer not found. Turn it on, and close the vendor app on your phone")
+    log.debug("found %s (%s)", device.name, device.address)
     return device
 
 
@@ -104,13 +116,17 @@ class Printer:
 
     async def connect(self) -> None:
         device = await find(self.address)
-        log.info("connecting")
+        log.info("connecting to %s", device.name or device.address)
         self._closing = self._lost = False
         self._client = BleakClient(device, timeout=CONNECT_TIMEOUT, disconnected_callback=self._on_disconnect)
-        await self._client.connect()
-        await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
+        try:
+            await self._client.connect()
+            await self._client.start_notify(NOTIFY_CHAR, self._on_notify)
+        except (TimeoutError, BleakError) as e:
+            log.debug("connect failed: %r", e)
+            raise PrinterError("Cannot connect. Restart the printer and try again") from None
         self.chunk_size = await self._write_size()
-        log.info("connected (%d bytes per write)", self.chunk_size)
+        log.debug("connected (%d bytes per write)", self.chunk_size)
 
     async def _write_size(self) -> int:
         """Largest write without response, at most CHUNK_SIZE.
@@ -131,7 +147,7 @@ class Printer:
         self._closing = True
         if self._client and self._client.is_connected:
             await self._client.disconnect()
-            log.info("disconnected")
+            log.debug("disconnected")
         self._client = None
 
     def _on_disconnect(self, _client=None) -> None:
@@ -139,7 +155,7 @@ class Printer:
         if self._closing:
             return
         self._lost = True
-        log.warning("connection lost (the printer drops the link when the lid opens)")
+        log.debug("connection lost")
         for waiters in self._waiters.values():
             for future in waiters:
                 if not future.done():
@@ -165,7 +181,7 @@ class Printer:
 
     async def send(self, data: bytes, chunk_delay: float | None = None) -> None:
         if not self._client or not self._client.is_connected:
-            raise PrinterError("connection lost" if self._lost else "not connected")
+            raise PrinterError("Connection lost" if self._lost else "Not connected")
         chunk_delay = CHUNK_DELAY if chunk_delay is None else chunk_delay
         size = self.chunk_size
         for i in range(0, len(data), size):
@@ -180,7 +196,8 @@ class Printer:
             await self.send(request)
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
-            raise PrinterError(f"no reply to command {cmd:#04x}") from None
+            log.debug("no reply to command %#04x", cmd)
+            raise PrinterError("The printer does not answer. Restart the printer") from None
         finally:
             if future in self._waiters.get(cmd, []):
                 self._waiters[cmd].remove(future)
@@ -201,20 +218,21 @@ class Printer:
         printer then answers A3 again (measured: 4000 bytes after a lost CF block).
         """
         for _ in range(3):
-            log.warning("printer does not answer, sending %d zero bytes to resync", RESYNC_BYTES)
+            log.warning("printer does not answer, trying to recover")
+            log.debug("sending %d zero bytes to resync", RESYNC_BYTES)
             await self.send(bytes(RESYNC_BYTES))
             try:
                 return await self.status()
             except PrinterError:
                 continue
-        raise PrinterError("printer does not answer, even after a resync. Restart the printer")
+        raise PrinterError("The printer does not answer. Restart the printer")
 
     async def wait_done(self, timeout: float = DONE_TIMEOUT) -> Status:
         """The printer answers A3 only after it prints all data before it."""
         return await self.status(timeout)
 
     async def feed(self, lines: int) -> None:
-        log.info("feeding %d lines", lines)
+        log.debug("feeding %d lines", lines)
         await self.send(protocol.set_speed(protocol.FEED_SPEED) + protocol.feed(lines))
         await self.wait_done()
 
@@ -250,24 +268,17 @@ class Printer:
             except PrinterError:
                 status = await self.resync()
             if not status.ok:
-                raise PrinterError(f"printer not ready, status flags {status.flags:#04x}")
-            log.info("printer ready")
-            if status.low_power or status.battery_label in ("low", "critical"):
-                log.warning(
-                    "battery is %s (%s V, about %s%%)",
-                    "low" if status.low_power else status.battery_label,
-                    status.battery_voltage,
-                    status.battery_percent,
-                )
+                raise PrinterError(problem(status))
+            if status.battery_label in ("low", "critical"):
+                log.warning("battery low (%s%%). Charge the printer", status.battery_percent)
         count = sum(protocol.frame_lines(f) for f in frames)
-        log.info(
-            "printing %d %s lines (%.0f mm), energy %d, speed %d",
-            count, kind, count / DOTS_PER_MM, energy, speed,
-        )
+        log.info("printing %.0f mm", count / DOTS_PER_MM)
+        log.debug("%d %s lines, energy %d, speed %d", count, kind, energy, speed)
         start = time.monotonic()
         await self.send_paced(frames, **pacing)
         await self.wait_done()
-        log.info("done in %.1f s", time.monotonic() - start)
+        log.info("done")
+        log.debug("print took %.1f s", time.monotonic() - start)
 
     async def send_paced(
         self,
@@ -330,25 +341,21 @@ class Printer:
         except PrinterError:
             if self._lost:
                 raise PrinterError(
-                    f"connection lost after about {printed} of {total} lines; job aborted. "
-                    "Check the lid and the paper"
+                    "Print stopped: connection lost. Close the lid, check the paper, and print again"
                 ) from None
             await self.resync()
-            raise PrinterError(
-                f"printer stopped after about {printed} of {total} lines (lost data); job aborted"
-            ) from None
+            raise PrinterError("Print stopped: the printer lost data. Print again") from None
         status = Status.from_payload(frame.payload)
         if not status.ok:
-            problem = "paper out or lid open" if status.paper_out else f"status flags {status.flags:#04x}"
-            raise PrinterError(f"{problem} after about {printed} of {total} lines; job aborted")
+            raise PrinterError(f"Print stopped. {problem(status)}, then print again")
         if total:
-            log.info("printed %d/%d lines (%d%%)", printed, total, 100 * printed // total)
+            log.info("printed %d%%", 100 * printed // total)
 
     async def _wait_reply(self, future: "asyncio.Future[Frame]", timeout: float = DONE_TIMEOUT) -> Frame:
         try:
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
-            raise PrinterError("printer stopped answering during the print") from None
+            raise PrinterError("The printer stopped answering") from None
 
     async def print_text(
         self,
@@ -360,7 +367,7 @@ class Printer:
     ) -> None:
         """Print text. `size`, `bold` and `mono` override the config for this call."""
         cfg = self.config
-        log.info("rendering text")
+        log.debug("rendering text")
         lines = render_text(
             text,
             cfg.font_path,
@@ -373,7 +380,7 @@ class Printer:
 
     async def print_markdown(self, text: str, size: int | None = None, align: str = "left") -> None:
         """Print Markdown with the bundled fonts. `align` is the start value."""
-        log.info("rendering markdown")
+        log.debug("rendering markdown")
         await self.print_lines(render_blocks(markdown_blocks(text, size or self.config.font_size, align)))
 
     async def print_image(
@@ -393,8 +400,8 @@ class Printer:
         """
         img = image if isinstance(image, Image.Image) else Image.open(image)
         if mode == "1bit":
-            log.info("dithering image %dx%d with %s", img.width, img.height, method)
+            log.debug("dithering image %dx%d with %s", img.width, img.height, method)
             await self.print_lines(pack_image(dither_image(img, rotate, gamma, sharpen, method)))
             return
-        log.info("converting image %dx%d to %s", img.width, img.height, mode)
+        log.debug("converting image %dx%d to %s", img.width, img.height, mode)
         await self.print_gray_lines(gray.pack(gray.gray_levels(img, rotate, gamma, sharpen, mode)))
